@@ -7,13 +7,13 @@
 
 ## Рабочая версия
 
-В облаке работает коммит `609c44eed46bdb5b07485b3ab53f6b58740b88d8`,
-образ `sha256:5c293950bf044f5758384586b1e45f68f4fff5d1fad02a2c00815b85c14e908c`.
+В облаке работает коммит `4e6ffd072451c3f3bc8add8876e5c98e92655b28`,
+образ `sha256:3211c17765bc6e97bacc7ace63dacbe8afd3ec22dd96270fd2b929b3781766a6`.
 Terraform обновил образ приложения. Проверены активная ревизия, готовность,
 авторизация и приём событий от обоих контейнеров в Monium.
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46358001209) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46359659841) ·
-[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46360078978).
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46363133665) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46364832108) ·
+[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46365236439).
 
 ## Что изменилось в отчётах
 
@@ -39,9 +39,13 @@ Terraform обновил образ приложения. Проверены а�
 
 ## Что ожидает приёмки
 
-- [#128](https://github.com/tupoybot/ZontAnalyzer/issues/128) переводит
-  сезонный расчёт на месячное расписание и исправляет передачу времени ожидания
-  в HTTP-транспорт. [Правила работы](./reports/report-sync-reliability.md#расписание-сезонного-отчёта).
+- [#128](https://github.com/tupoybot/ZontAnalyzer/issues/128). Сезонный расчёт
+  обновляется по закрытым месяцам. При вызове OpenAI через Xray служебный
+  транспорт сохраняет время ожидания HTTP-клиента. Прошли 1 718 тестов и
+  проверка месячной границы на собранном образе. Подтверждены рабочий
+  маршрут через Xray и доступность архива после выкладки.
+  [Правила работы](./reports/report-sync-reliability.md#расписание-сезонного-отчёта) ·
+  [PR #129](https://github.com/tupoybot/ZontAnalyzer/pull/129).
 
 - [#126](https://github.com/tupoybot/ZontAnalyzer/issues/126). При сбое OpenAI
   планировщик сохраняет расчётный отчёт и передаёт его на публикацию. Запрос
