@@ -175,7 +175,7 @@ def test_explicit_repair_preserves_ai_without_automatic_rescheduling(tmp_path: P
 
 
 @pytest.mark.ydb
-def test_seasonal_job_keeps_weekly_observed_boundary_and_resumes_saved_report(tmp_path: Path, monkeypatch) -> None:
+def test_seasonal_job_keeps_observed_boundary_and_resumes_saved_report(tmp_path: Path, monkeypatch) -> None:
     db, runner, _client = _runner(tmp_path)
     period = runner.runtime.analysis(no_ai=True).seasonal_period(
         2026, "autumn", as_of=datetime(2026, 9, 21, tzinfo=UTC),
@@ -544,7 +544,7 @@ def test_long_season_waits_for_daily_inputs_but_does_not_recheck_completed_bound
     db, runner, _client = _runner(tmp_path)
     runtime = runner.runtime
     runtime.config.pilot.max_catchup_days = 2
-    now = datetime(2026, 10, 20, 2, tzinfo=UTC)
+    now = datetime(2026, 11, 1, 2, tzinfo=UTC)
     first = now.replace(hour=0) - timedelta(days=2)
     db.save_devices([{"id": "fixture"}])
     point = TelemetryPoint(device_id="fixture", source_type="temperature", entity_id="room",
@@ -554,16 +554,23 @@ def test_long_season_waits_for_daily_inputs_but_does_not_recheck_completed_bound
     fake_runner = Mock()
     fake_runner.run_scheduled.return_value = {"status": "pending"}
     service = scheduler.ProductionScheduler(runtime, runner=fake_runner, monotonic=lambda: 0)
-    state = {"last_sync": now.isoformat()}
+    obsolete = runtime.analysis(no_ai=True).seasonal_period(
+        2026, "autumn", as_of=datetime(2026, 10, 26, tzinfo=UTC),
+    )
+    legacy = {"period": obsolete.model_dump(mode="json"), "use_ai": True}
+    state = {"last_sync": now.isoformat(), "seasonal_pending": legacy,
+             "seasonal_deferred": [{**legacy, "retry_at": now.isoformat()}]}
     assert service._reports("seasonal", state, now, 180, lambda: None) is None
+    assert "seasonal_pending" not in state and state["seasonal_deferred"] == []
     fake_runner.run_scheduled.assert_not_called()
     analysis = runtime.analysis(no_ai=True)
-    daily = analysis.analyze_daily(first.date(), use_ai=False, persist=False)
-    daily.generated_at = now
-    db.save_report(daily, daily.summary)
+    for day in (first.date(), first.date() + timedelta(days=1)):
+        daily = analysis.analyze_daily(day, use_ai=False, persist=False)
+        daily.generated_at = now
+        db.save_report(daily, daily.summary)
     assert service._reports("seasonal", state, now, 180, lambda: None)["status"] == "pending"
     period = fake_runner.run_scheduled.call_args.args[0]
-    assert period.observed_end == datetime(2026, 10, 19, tzinfo=UTC)
+    assert period.observed_end == datetime(2026, 11, 1, tzinfo=UTC)
     report = analysis.analyze_period(period, use_ai=False)
     report.context["schedule_signature"] = schedule_signature(analysis, period)
     report.context["scheduler_daily_signature"] = seasonal_daily_signature(analysis, period)
@@ -575,7 +582,7 @@ def test_long_season_waits_for_daily_inputs_but_does_not_recheck_completed_bound
     daily.quality.score = 0.5
     db.save_report(daily, daily.summary)
     assert not scheduler.period_needs_report(analysis, period)
-    # An already built weekly boundary must not even read daily dependencies.
+    # An already built monthly boundary must not even read daily dependencies.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(db, "daily_reports", Mock(side_effect=AssertionError("unexpected dependency scan")))
         fake_runner.reset_mock()

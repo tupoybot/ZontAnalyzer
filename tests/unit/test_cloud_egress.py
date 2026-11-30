@@ -142,15 +142,17 @@ def test_openai_exactly_one_metadata_request_without_generation(monkeypatch):
 def test_report_transport_routes_zont_direct_and_responses_through_proxy(monkeypatch):
     monkeypatch.setenv('HTTPS_PROXY', 'http://untrusted.invalid:80')
     calls: list[tuple[str, str]] = []
+    timeout = httpx.Timeout(15, read=120)
 
     def route(name):
         def answer(request):
+            assert request.extensions["timeout"] == timeout.as_dict()
             calls.append((name, request.url.path))
             return httpx.Response(200, content=b'{}')
         return httpx.MockTransport(answer)
 
     with httpx.Client(transport=ReportTransport(direct=route('direct'), proxied=route('xray')),
-                      follow_redirects=False, trust_env=False) as client:
+                      follow_redirects=False, trust_env=False, timeout=timeout) as client:
         assert client.post('https://my.zont.online/api/load_data', json={'requests': []}).status_code == 200
         assert client.post('https://my.zont.online/api/raw_events', json={}).status_code == 200
         assert client.post('https://api.openai.com/v1/responses', json={'input': []}).status_code == 200

@@ -20,10 +20,14 @@ if TYPE_CHECKING:
     from zont_analyzer.runtime import Runtime
 
 
+def seasonal_schedule_cutoff(today: date, timezone: str) -> datetime:
+    return midnight(today.replace(day=1), timezone)
+
+
 def scheduled_periods(analysis: AnalysisService, first: date, today: date) -> list[Period]:
     timezone = analysis.config.home.effective_timezone
     cutoff = midnight(today, timezone)
-    weekly_cutoff = midnight(today - timedelta(days=today.weekday()), timezone)
+    seasonal_cutoff = seasonal_schedule_cutoff(today, timezone)
     periods: dict[tuple[str, str], Period] = {}
     for kind in ("weekly", "monthly"):
         selected = first
@@ -37,11 +41,7 @@ def scheduled_periods(analysis: AnalysisService, first: date, today: date) -> li
     for year in range(first.year, today.year + 2):
         for name in SEASONS:
             try:
-                period = analysis.seasonal_period(year, name, as_of=cutoff)
-                if not period.complete:
-                    # Refresh the running season with the completed week's data.
-                    # A season ending midweek still receives its final report immediately.
-                    period = analysis.seasonal_period(year, name, as_of=weekly_cutoff)
+                period = analysis.seasonal_period(year, name, as_of=seasonal_cutoff)
             except ValueError:
                 continue  # Future season has no completed observations yet.
             if period.end > midnight(first, timezone):
@@ -118,7 +118,7 @@ def _already_current(previous: Report | None, period: Period, signature: str) ->
         return False
     if previous.context.get("schedule_signature") == signature:
         return True
-    # Do not buy another seasonal analysis within the same weekly checkpoint,
+    # Do not buy another seasonal analysis within the same monthly checkpoint,
     # including after manual regeneration or corrections to older telemetry.
     # The former daily policy may also have already included newer days.
     return period.kind == "seasonal" and not period.complete and previous.period_end >= period.observed_end
