@@ -60,6 +60,7 @@ from zont_analyzer.domain.periods import Period, SeasonBoundaries, midnight, sea
 from zont_analyzer.reports import render_text
 
 logger = logging.getLogger(__name__)
+AI_UNAVAILABLE_NOTE = "AI-интерпретация недоступна. Отчёт сформирован по расчётным данным."
 
 
 CALCULATION_VERSION = "temperature-quality-v3"
@@ -210,6 +211,7 @@ class AnalysisService:
         job_fence: tuple[str, str, int] | None = None,
     ):
         self.job_fence = job_fence
+        self.allow_unresolved_ai = False
         self.report_write_fence: tuple[str, str, int] | None = None
         from zont_analyzer.application.timezone import apply_device_timezone
 
@@ -971,7 +973,10 @@ class AnalysisService:
                 ai_used = True
             except Exception as exc:
                 if force_ai or (
-                    self.job_fence is not None and isinstance(exc, (AIRequestPending, AIRequestDeferred))
+                    self.job_fence is not None and (
+                        isinstance(exc, AIRequestDeferred)
+                        or (isinstance(exc, AIRequestPending) and not self.allow_unresolved_ai)
+                    )
                 ):
                     raise
                 logger.warning("OpenAI analysis failed; keeping deterministic report: %s", type(exc).__name__)
@@ -993,7 +998,7 @@ class AnalysisService:
                     if previous_report.context.get("ai_provenance") is not None:
                         control_context["ai_provenance"] = previous_report.context["ai_provenance"]
                 else:
-                    summary = f"{summary} AI-интерпретация недоступна; сохранён локальный детерминированный отчёт."
+                    summary = f"{summary} {AI_UNAVAILABLE_NOTE}"
         report = Report(
             id=report_id,
             kind=kind,  # type: ignore[arg-type]
