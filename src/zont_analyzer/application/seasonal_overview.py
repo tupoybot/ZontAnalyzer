@@ -267,3 +267,35 @@ def build_seasonal_overview(db: Database, period: Period) -> dict[str, Any]:
         gas.include(daily)
     context, _savings = gas.contexts()
     return overview.build(context)
+
+
+def ensure_seasonal_overview(db: Database, report: Report) -> Report:
+    """CAS-save the presentation view once, retaining canonical facts and AI."""
+    saved = _mapping(report.context.get("seasonal_overview"))
+    if report.kind != "seasonal" or saved.get("algorithm_version") == ALGORITHM_VERSION:
+        return report
+
+    observed_end = report.period_end
+    saved_period = _mapping(report.context.get("period"))
+    raw_observed_end = saved_period.get("observed_end")
+    if isinstance(raw_observed_end, str):
+        try:
+            candidate = datetime.fromisoformat(raw_observed_end.replace("Z", "+00:00"))
+            if candidate.tzinfo is not None and report.period_start < candidate <= report.period_end:
+                observed_end = candidate
+        except ValueError:
+            pass
+    period = Period(
+        kind="seasonal", start=report.period_start, end=report.period_end,
+        observed_end=observed_end, timezone=report.timezone,
+        complete=observed_end == report.period_end,
+    )
+    refreshed = report.model_copy(update={
+        "context": {
+            **report.context,
+            "seasonal_overview": build_seasonal_overview(db, period),
+        },
+    })
+    if not db.reports.replace_context(report, refreshed):
+        raise RuntimeError("report changed during seasonal overview refresh; retry publication")
+    return refreshed

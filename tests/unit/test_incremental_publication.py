@@ -292,6 +292,48 @@ def test_legacy_seasonal_overview_is_saved_once_and_view_refresh_is_selective(
 
 
 @pytest.mark.ydb
+def test_local_direct_publish_enriches_legacy_season_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from zont_analyzer.application import seasonal_overview
+    from zont_analyzer.application.pilot import reports_directory
+    from zont_analyzer.domain import QualityResult, Report
+
+    runtime = _runtime(tmp_path)
+    start = datetime(2024, 9, 1, tzinfo=UTC)
+    end = datetime(2024, 12, 1, tzinfo=UTC)
+    report = Report(
+        id="seasonal:local-direct-legacy", kind="seasonal", period_start=start, period_end=end,
+        generated_at=end + timedelta(hours=1), timezone="UTC", context={},
+        quality=QualityResult(score=0, coverage_pct=0, max_gap_seconds=0, stuck_pct=0,
+                              implausible_jumps=0, sample_count=0),
+        summary="legacy local direct report",
+    )
+    runtime.db.save_report(report, "legacy")
+    calls = 0
+    original_build = seasonal_overview.build_seasonal_overview
+
+    def count_build(db, period):
+        nonlocal calls
+        calls += 1
+        return original_build(db, period)
+
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview", count_build)
+    publication.publish_report(runtime, report.id)
+    output = reports_directory(runtime)
+    saved = runtime.db.report(report.id)
+    assert calls == 1
+    assert saved.context["seasonal_overview"]["expected_days"] == 91
+    assert json.loads(publication.archive_paths(output, saved)[1].read_text())["context"][
+        "seasonal_overview"]["algorithm_version"] == "seasonal-overview-v1"
+
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview",
+                        lambda *args: pytest.fail("direct republish rebuilt saved seasonal overview"))
+    publication.publish_report(runtime, report.id)
+    assert calls == 1
+
+
+@pytest.mark.ydb
 def test_initial_publish_is_bounded_and_restart_can_drain_with_daily_latest(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     daily = _daily_reports(runtime, 3)

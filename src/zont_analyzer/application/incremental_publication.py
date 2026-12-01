@@ -260,7 +260,6 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     from zont_analyzer.application.gas_tariffs import GasTariffStore
     from zont_analyzer.application.owner_context import OwnerContextStore
     from zont_analyzer.application.timezone import apply_device_timezone
-    from zont_analyzer.domain.periods import Period
     from zont_analyzer.reports.gas_validation import VIEW_VERSION as gas_validation_view
     from zont_analyzer.reports.renderers import VIEW_VERSION as report_view
 
@@ -556,33 +555,10 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 added.discard(item["href"])
                 requeued.pop(item["href"], None)
                 continue
-            if report.kind == "seasonal" and (
-                not isinstance(report.context.get("seasonal_overview"), dict)
-                or report.context["seasonal_overview"].get("algorithm_version") != SEASONAL_OVERVIEW_VERSION
-            ):
-                from .seasonal_overview import build_seasonal_overview
+            if report.kind == "seasonal":
+                from .seasonal_overview import ensure_seasonal_overview
 
-                saved_period = report.context.get("period")
-                observed_end = report.period_end
-                if isinstance(saved_period, dict):
-                    raw_observed_end = saved_period.get("observed_end")
-                    if isinstance(raw_observed_end, str):
-                        try:
-                            observed_end = datetime.fromisoformat(raw_observed_end.replace("Z", "+00:00"))
-                        except ValueError:
-                            observed_end = report.period_end
-                period = Period(
-                    kind="seasonal", start=report.period_start, end=report.period_end,
-                    observed_end=observed_end, timezone=report.timezone,
-                    complete=observed_end == report.period_end,
-                )
-                overview = build_seasonal_overview(runtime.db, period)
-                refreshed = report.model_copy(update={
-                    "context": {**report.context, "seasonal_overview": overview},
-                })
-                if not runtime.db.reports.replace_context(report, refreshed, None, None):
-                    raise RuntimeError("report changed during seasonal overview refresh; retry publication")
-                report = refreshed
+                report = ensure_seasonal_overview(runtime.db, report)
             if item["dirty"] & SETTINGS:
                 from .settings_history import refresh_settings_history
 
