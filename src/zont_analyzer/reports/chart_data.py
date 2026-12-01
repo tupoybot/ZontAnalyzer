@@ -28,6 +28,7 @@ _DERIVED_CACHE_CONTEXT_KEYS = frozenset({
     "regulation_comparisons",
     "regulation_interpretation_stale",
     "ai_facts_fingerprint",
+    "seasonal_overview",
 })
 
 _ROLE_LABELS = {
@@ -51,10 +52,15 @@ def build_chart_data(db: Database, report: Report) -> dict[str, Any] | None:
     later finds another sensor.  Older reports without these identities only
     get a series when its role is unambiguous.
     """
+    from .season_overview import season_has_closed_days
+
+    seasonal_daily = season_has_closed_days(report)
     rows = db.list_series()
     selected = _selected_rows(report, rows)
     series: dict[str, dict[str, Any]] = {}
     for role in _CHART_ROLES:
+        if seasonal_daily and role in {"control_temperature", "target_temperature", "outdoor_temperature"}:
+            continue
         row = selected.get(role)
         if row is None:
             continue
@@ -87,11 +93,32 @@ def cached_chart_data(db: Database, report: Report) -> dict[str, Any] | None:
     """
     data = _load_chart_cache(db, report)
     if data is not None:
-        return data
+        return _complete_legacy_season_chart(db, report, data)
     data = build_chart_data(db, report)
     if data is not None:
         _store_chart_cache(db, report, data)
     return data
+
+
+def _complete_legacy_season_chart(db: Database, report: Report, packet: dict[str, Any]) -> dict[str, Any]:
+    if report.kind != "seasonal":
+        return packet
+    from .season_overview import season_has_closed_days
+
+    series = packet.get("series")
+    if season_has_closed_days(report) or not isinstance(series, dict) or "control_temperature" in series:
+        return packet
+    selected = _selected_rows(report, db.list_series()).get("control_temperature")
+    if selected is None:
+        return packet
+    points = _numeric_points(db, selected, report)
+    if len(points) < 2:
+        return packet
+    room = {"label": _ROLE_LABELS["control_temperature"], "unit": str(selected.get("unit") or ""),
+            "points": points}
+    augmented = {**packet, "series": {**series, "control_temperature": room}}
+    _store_chart_cache(db, report, augmented)
+    return augmented
 
 
 def rebind_chart_cache(db: Database, original: Report, refreshed: Report) -> bool:
@@ -220,7 +247,10 @@ def _selected_rows(report: Report, rows: list[dict[str, Any]]) -> dict[str, dict
     for role in _CHART_ROLES:
         if role in selected:
             continue
-        candidates = [row for row in rows if row.get("role") == role]
+        aliases = {role}
+        if report.kind == "seasonal" and role == "control_temperature":
+            aliases.add("control_indoor_temperature")
+        candidates = [row for row in rows if row.get("role") in aliases]
         if len(candidates) == 1:
             selected[role] = candidates[0]
     return selected

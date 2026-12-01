@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 
@@ -35,6 +36,64 @@ def _report(context: dict) -> Report:
         ),
         summary="Отчёт",
     )
+
+
+def test_seasonal_daily_chart_does_not_read_raw_climate_but_keeps_engineering_series() -> None:
+    db = Mock(spec=Database)
+    db.list_series.return_value = [
+        {"id": 1, "device_id": "device", "source_type": "sensor", "entity_id": "room",
+         "metric_key": "temperature", "role": "control_temperature"},
+        {"id": 2, "device_id": "device", "source_type": "sensor", "entity_id": "flow",
+         "metric_key": "temperature", "role": "flow_temperature"},
+    ]
+    report = _report({"seasonal_overview": {"days": [{"day": "2026-09-01", "included": True}]}}).model_copy(
+        update={"kind": "seasonal"},
+    )
+    db.fetch_numeric_observations.return_value = [(report.period_start, 42.0)]
+
+    packet = build_chart_data(db, report)
+
+    assert packet is not None
+    assert set(packet["series"]) == {"flow_temperature"}
+    db.fetch_numeric_observations.assert_called_once_with(
+        2, report.period_start, report.period_end, include_previous=False,
+    )
+
+
+def test_legacy_season_chart_uses_only_an_unambiguous_control_temperature() -> None:
+    db = Mock(spec=Database)
+    row = {"id": 1, "device_id": "device", "source_type": "sensor", "entity_id": "room",
+           "metric_key": "temperature", "role": "control_indoor_temperature"}
+    db.list_series.return_value = [row]
+    report = _report({"seasonal_overview": {"days": []}}).model_copy(update={"kind": "seasonal"})
+    db.fetch_numeric_observations.return_value = [(report.period_start, 22.0)]
+
+    packet = build_chart_data(db, report)
+
+    assert packet is not None
+    assert set(packet["series"]) == {"control_temperature"}
+    db.list_series.return_value = [row, {**row, "id": 2, "entity_id": "other"}]
+    assert build_chart_data(db, report) is None
+
+
+def test_legacy_season_chart_adds_missing_room_to_saved_engineering_packet() -> None:
+    db = Mock(spec=Database)
+    db.list_series.return_value = [
+        {"id": 1, "device_id": "device", "source_type": "sensor", "entity_id": "room",
+         "metric_key": "temperature", "role": "control_indoor_temperature"},
+    ]
+    report = _report({}).model_copy(update={"kind": "seasonal"})
+    digest = _cache_key(report)[1]
+    db.get_app_meta.return_value = chart_data._encode_chart_cache(
+        digest, {"series": {"flow_temperature": {"points": []}}},
+    )
+    db.fetch_numeric_observations.return_value = [(report.period_start, 21.0), (report.period_end, 22.0)]
+
+    packet = cached_chart_data(db, report)
+
+    assert packet is not None
+    assert set(packet["series"]) == {"control_temperature", "flow_temperature"}
+    db.set_report_chart_cache.assert_called_once()
 
 
 @pytest.mark.ydb

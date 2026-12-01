@@ -11,6 +11,7 @@ from typing import Any
 from zont_analyzer.adapters.ydb.application import Database
 from zont_analyzer.analytics.evidence import EvidenceMetric
 from zont_analyzer.application.gas_aggregation import DailyGasAggregation, expected_days
+from zont_analyzer.application.seasonal_overview import SeasonalOverview
 from zont_analyzer.domain import DetectedEvent, MetricValue, QualityResult, Report
 from zont_analyzer.domain.periods import Period
 
@@ -85,6 +86,7 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         raise ValueError("Long-period aggregation supports monthly and seasonal periods")
     expected = expected_days(period)
     gas_aggregation = DailyGasAggregation(period)
+    overview = SeasonalOverview(period) if period.kind == "seasonal" else None
     expected_by_start = {int(start.timestamp()): (day, end) for day, start, end in expected}
     expected_seconds = sum((end - start).total_seconds() for _day, start, end in expected)
 
@@ -114,6 +116,8 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         if report.period_end != expected_end or report.generated_at < report.period_end:
             continue
         gas_aggregation.include(report)
+        if overview is not None:
+            overview.include(report)
         seen_starts.add(start_key)
         duration = (report.period_end - report.period_start).total_seconds()
         included_seconds += duration
@@ -370,6 +374,9 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         },
         **({"sensors": latest_context["sensors"]} if "sensors" in latest_context else {}),
     }
+    if overview is not None:
+        context["seasonal_overview"] = overview.build(gas)
+        gas["aggregation"]["selected_total"] = context["seasonal_overview"]["gas_selected_total"]
     summary = (
         f"Длинный период собран из {len(included_dates)} из {len(expected_dates)} завершённых "
         f"суточных отчётов; отсутствует {len(missing_dates)}. Показаны наблюдаемые факты; "

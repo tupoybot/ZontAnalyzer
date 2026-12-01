@@ -625,7 +625,10 @@ def analysis_packet(
 ) -> dict[str, Any]:
     """Build a deterministic, bounded input without cutting JSON text in-place."""
 
-    canonical_context = _json_value(context or {})
+    # The chart's daily series duplicates the underlying facts. Seasonal AI uses the bounded monthly summary.
+    canonical_context = _json_value({
+        key: value for key, value in (context or {}).items() if key != "seasonal_overview"
+    })
     if isinstance(canonical_context, dict):
         for gas_key in ("gas", "gas_savings"):
             if isinstance(canonical_context.get(gas_key), dict):
@@ -680,6 +683,16 @@ def analysis_packet(
             },
         },
     }
+    if "seasonal_months" in canonical_context:
+        packet["provenance"]["seasonal_months"] = {
+            "epistemic_level": "derived",
+            "note": (
+                "Use the monthly changes in temperatures, heating hours and gas to explain the season. "
+                "gas_total selects one value per covered day. State its coverage and accuracy basis. "
+                "Daily bounds sum to an envelope with unknown statistical confidence. Model validation errors "
+                "refer to withheld whole meter intervals. Mixed scopes can include domestic gas on meter days."
+            ),
+        }
     evidence = _json_value(temporal_evidence) if temporal_evidence is not None else {}
     if isinstance(evidence, dict):
         evidence_target = packet["control_context"]["temporal_evidence"]
@@ -751,8 +764,9 @@ def analysis_packet(
     }
     important_context.update({"counterfactual_question", "heating_analysis", "control_settings", "event_totals",
                               "control_settings_history", "regulation_facts", "regulation_comparisons",
-                              "gas", "gas_savings"})
+                              "gas", "gas_savings", "seasonal_months"})
     context_priority = (
+        ("seasonal_months", 14 * 1024),
         ("event_totals", 2 * 1024),
         ("counterfactual_question", 3 * 1024),
         ("regulation_comparisons", 12 * 1024),

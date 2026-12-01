@@ -14,6 +14,15 @@ from zont_analyzer.adapters.openai.provider import (
 from zont_analyzer.domain import DetectedEvent, MetricValue
 
 
+def test_seasonal_packet_preserves_months_and_one_gas_total_without_chart_series() -> None:
+    months = {"months": [{"month": "2026-01", "room_c": 20, "gas_volume_m3": 123.5}],
+              "gas_total": {"volume_m3": 123.5, "included_days": 31, "expected_days": 31}}
+    context = {"seasonal_months": months, "seasonal_overview": {"days": [{"x": "x" * 1000}] * 100}}
+    packet = analysis_packet(quality={}, metrics=[], events=[], period={"kind": "seasonal"}, context=context)
+    assert packet["control_context"]["seasonal_months"] == months
+    assert "seasonal_overview" not in json.dumps(packet)
+
+
 def _recommendation(*, action: str) -> _StructuredRecommendation:
     return _StructuredRecommendation(
         title="Проверить состояние",

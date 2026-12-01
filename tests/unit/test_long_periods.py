@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from tests.ydb_support import make_database
 from zont_analyzer.adapters.ydb.application import Database
 from zont_analyzer.application.long_periods import aggregate_long_period
+from zont_analyzer.application.seasonal_overview import build_seasonal_overview
 from zont_analyzer.domain import DetectedEvent, MetricValue, QualityResult, Report
-from zont_analyzer.domain.periods import Period
+from zont_analyzer.domain.periods import Period, midnight
 
 
 def _db(tmp_path: Path) -> Database:
@@ -115,6 +117,95 @@ def _daily(
 
 def _save(db: Database, report: Report) -> None:
     db.save_report(report, report.summary)
+
+
+def test_seasonal_overview_uses_local_days_and_keeps_measurement_scopes_separate() -> None:
+    zone = "America/New_York"
+    start = midnight(date(2026, 3, 7), zone)
+    observed_end = midnight(date(2026, 4, 2), zone) + timedelta(hours=12)
+    period = Period(
+        kind="seasonal", season="spring", year=2026, timezone=zone, start=start,
+        end=midnight(date(2026, 6, 1), zone), observed_end=observed_end, complete=False,
+    )
+
+    def day(month: int, number: int, *, sensor: str, temp: float, coverage: float) -> Report:
+        selected = date(2026, month, number)
+        left, right = midnight(selected, zone), midnight(selected + timedelta(days=1), zone)
+        report = _daily(left, right, count=0, outdoor=-8, ratio=0, denominator=0)
+        evidence = report.context["temporal_evidence"]
+        evidence["signals"]["control_temperature"]["identity"] = sensor
+        evidence["quality"]["control_temperature"] = {"mean": temp, "coverage_pct": coverage}
+        return report
+
+    first = day(3, 7, sensor="control-a", temp=20, coverage=100)
+    transition = day(3, 8, sensor="control-a", temp=22, coverage=50)
+    changed = day(3, 10, sensor="control-b", temp=15, coverage=100)
+    april = day(4, 1, sensor="control-b", temp=22, coverage=100)
+    first.context.update(period_target_mean_c=0, period_target_coverage_pct=100)
+    first.context["temporal_evidence"]["quality"]["outdoor_temperature"]["coverage_pct"] = 100
+    transition.context.update(period_target_mean_c=20, period_target_coverage_pct=50)
+    transition.context["temporal_evidence"]["quality"]["outdoor_temperature"] = {
+        "mean": 0, "coverage_pct": 50,
+    }
+    changed.context["current_target_c"] = 99
+    changed.context["temporal_evidence"]["quality"]["outdoor_temperature"] = {"coverage_pct": 0}
+    first.context["gas"] = {
+        "status": "estimated", "scope": "boiler", "volume_m3": 0,
+        "model_version": "fixture-version", "model": {"validation_relative_error": 0.08, "heldout_interval_count": 4},
+        "coverage_pct": 100, "heating_flame_hours": 0, "lower_m3": 0, "upper_m3": 2,
+    }
+    transition.context["gas"] = {
+        "status": "measured", "scope": "whole_meter", "volume_m3": 14,
+        "model_version": "fixture-version", "model": {"validation_relative_error": 0.08, "heldout_interval_count": 4},
+        "coverage_pct": 100, "heating_flame_hours": 3, "lower_m3": 14, "upper_m3": 14,
+        "purpose_split": {"status": "estimated", "scope": "modelled_boiler", "total_modelled_m3": 5},
+    }
+    db = Mock(spec=Database)
+    db.daily_reports.side_effect = lambda *args, **kwargs: iter([first, transition, changed, april])
+
+    context = aggregate_long_period(db, period).context
+    overview = context["seasonal_overview"]
+    db.daily_reports.assert_called_once_with(start, observed_end, timezone=zone)
+    assert build_seasonal_overview(db, period) == overview
+    assert (overview["expected_days"], overview["included_days"]) == (26, 4)
+    days = {row["day"]: row for row in overview["days"]}
+    assert days["2026-03-07"]["target_c"] == 0
+    assert days["2026-03-08"]["outdoor_c"] == 0
+    assert days["2026-03-09"]["room_c"] is None
+    assert days["2026-03-10"]["target_c"] is None
+    assert days["2026-03-07"]["room_segment"] == days["2026-03-08"]["room_segment"]
+    assert days["2026-03-10"]["room_segment"] != days["2026-03-08"]["room_segment"]
+    assert "2026-04-02" not in days
+    march, april_row = overview["months"]
+    assert (march["month"], march["expected_days"], march["included_days"]) == ("2026-03", 25, 3)
+    assert march["room_mixed_sources"] and march["room_c"] is None
+    assert march["target_c"] == pytest.approx((20 * 11.5) / (24 + 11.5), abs=0.0001)
+    assert march["outdoor_c"] == pytest.approx((-8 * 24) / (24 + 11.5), abs=0.0001)
+    assert march["heating_days"] == 2 and march["heating_flame_hours"] == 3
+    assert (march["gas_volume_m3"], march["gas_included_days"]) == (14, 2)
+    assert march["gas_totals"] == [
+        {"scope": "boiler", "days": 1, "volume_m3": 0},
+        {"scope": "whole_meter", "days": 1, "volume_m3": 14},
+    ]
+    assert (april_row["month"], april_row["expected_days"], april_row["room_c"]) == ("2026-04", 1, 22)
+    assert april_row["start"] == midnight(date(2026, 4, 1), zone).isoformat()
+    assert april_row["end"] == observed_end.isoformat()
+    assert april_row["gas_volume_m3"] is None
+    selected = overview["gas_selected_total"]
+    assert selected == context["gas"]["aggregation"]["selected_total"]
+    assert context["gas"]["volume_m3"] is None
+    assert (selected["volume_m3"], selected["included_days"], selected["expected_days"]) == (14, 2, 26)
+    accuracy = selected["accuracy"]
+    assert (accuracy["measured_days"], accuracy["estimated_days"]) == (1, 1)
+    assert (accuracy["lower_m3"], accuracy["upper_m3"]) == (14, 16)
+    assert accuracy["model_validation"] == [{"estimated_days": 1, "relative_error_pct": 8, "heldout_interval_count": 4}]
+    assert accuracy["uncertainty_pct"] is None and accuracy["mixed_scopes"]
+    assert march["gas_accuracy"]["telemetry_coverage_pct"] == pytest.approx(100 * 47 / (25 * 24 - 1), abs=0.01)
+
+    april.context["gas"] = {"status": "estimated", "scope": "boiler", "volume_m3": 2, "lower_m3": 0, "upper_m3": 1}
+    partial = build_seasonal_overview(db, period)["gas_selected_total"]
+    assert (partial["volume_m3"], partial["included_days"]) == (16, 3)
+    assert partial["accuracy"]["lower_m3"] is None and partial["accuracy"]["upper_m3"] is None
 
 
 @pytest.mark.ydb

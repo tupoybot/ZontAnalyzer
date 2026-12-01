@@ -193,6 +193,105 @@ def test_changed_stored_report_renders_saved_gas(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.ydb
+def test_changed_published_report_gets_slot_before_old_backlog(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    reports = _daily_reports(runtime, 5)
+    publication.publish_reports(runtime, batch_size=100)
+    _record_change(runtime.db, "global", "render")
+    changed = reports[-2].model_copy(update={
+        "summary": "updated canonical report",
+        "generated_at": reports[-2].generated_at + timedelta(seconds=1),
+    })
+    runtime.db.save_report(changed, "changed")
+    first = publication.publish_reports(runtime, batch_size=1)
+    assert first["rendered_reports"] == 1
+    assert first["latest_report_id"] == reports[-1].id
+    result = publication.publish_reports(runtime, batch_size=1)
+
+    output = Path(result["manifest"]).parent
+    assert result["rendered_reports"] == 1
+    assert json.loads(publication.archive_paths(output, changed)[1].read_text())["summary"] == (
+        "updated canonical report"
+    )
+    assert result["pending_reports"] > 0
+
+
+@pytest.mark.ydb
+def test_legacy_seasonal_overview_is_saved_once_and_view_refresh_is_selective(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from zont_analyzer.application import incremental_publication, seasonal_overview
+    from zont_analyzer.application.pilot import reports_directory
+    from zont_analyzer.domain import QualityResult, Report
+    from zont_analyzer.reports import chart_data
+
+    runtime = _runtime(tmp_path)
+    daily = _daily_reports(runtime, 2)
+    start = datetime(2024, 9, 1, tzinfo=UTC)
+    end = datetime(2024, 12, 1, tzinfo=UTC)
+    seasonal = Report(
+        id="seasonal:legacy-autumn", kind="seasonal", period_start=start, period_end=end,
+        generated_at=end + timedelta(hours=1), timezone="UTC", context={},
+        quality=QualityResult(score=0, coverage_pct=0, max_gap_seconds=0, stuck_pct=0,
+                              implausible_jumps=0, sample_count=0),
+        summary="saved legacy season",
+    )
+    runtime.db.save_report(seasonal, "legacy")
+    publication.publish_reports(runtime, batch_size=100)
+    # Simulate the selective overview-version migration on an existing archive.
+    runtime.db.storage.execute("DELETE FROM metadata WHERE name='publication:seasonal_overview_view';")
+    runtime.db.reports.replace_context(
+        runtime.db.report(seasonal.id),
+        runtime.db.report(seasonal.id).model_copy(update={"context": {}}),
+    )
+    original = runtime.db.report(seasonal.id)
+    cached_packet = {
+        "timezone": "UTC", "gap_policy": "explicit",
+        "series": {"control_temperature": {"label": "room", "unit": "°C", "points": []}},
+    }
+    assert chart_data._store_chart_cache(runtime.db, original, cached_packet)
+
+    calls = 0
+    dependent_calls = 0
+    original_build = seasonal_overview.build_seasonal_overview
+    original_dependents = incremental_publication._dependents
+
+    def count_build(db, period):
+        nonlocal calls
+        calls += 1
+        return original_build(db, period)
+
+    def track_dependents(items, report, now, *, db):
+        nonlocal dependent_calls
+        dependent_calls += 1
+        return original_dependents(items, report, now, db=db)
+
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview", count_build)
+    monkeypatch.setattr(incremental_publication, "_dependents", track_dependents)
+    monkeypatch.setattr(chart_data, "build_chart_data",
+                        lambda *args: pytest.fail("legacy enrichment reread raw seasonal telemetry"))
+    result = publication.publish_reports(runtime, batch_size=1)
+    output = reports_directory(runtime)
+    saved = runtime.db.report(seasonal.id)
+    assert result["rendered_reports"] == 1
+    assert result["pending_reports"] == 0
+    assert calls == 1
+    assert dependent_calls == 0
+    assert saved.context["seasonal_overview"]["algorithm_version"] == "seasonal-overview-v1"
+    assert saved.generated_at == seasonal.generated_at and saved.summary == seasonal.summary
+    assert "2024-09-01" in publication.archive_paths(output, saved)[0].read_text()
+    assert json.loads(publication.archive_paths(output, saved)[1].read_text())["context"][
+        "seasonal_overview"]["expected_days"] == 91
+    assert all(runtime.db.report(report.id).context.get("seasonal_overview") is None for report in daily)
+
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview",
+                        lambda *args: pytest.fail("idle publication reread daily reports"))
+    assert publication.publish_reports(runtime)["rendered_reports"] == 0
+
+
+@pytest.mark.ydb
 def test_initial_publish_is_bounded_and_restart_can_drain_with_daily_latest(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     daily = _daily_reports(runtime, 3)

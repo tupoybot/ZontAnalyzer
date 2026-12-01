@@ -27,9 +27,12 @@ VERSION = "publication-v2"
 DIRTY_SEMANTICS = "regulation-v1"
 # Value 2 was the gas recalculation flag. Existing queue items also have
 # RENDER and can be drained normally without assigning a new meaning to 2.
-RENDER, COST, SETTINGS, REGULATION = 1, 4, 8, 16
+RENDER, COST, SETTINGS, REGULATION, CANONICAL = 1, 4, 8, 16, 32
+# CANONICAL persists the short-lived priority for an edited published report
+# across batch boundaries; new reports still rank ahead of it.
 AUDIT_SIZE = 16
 LEASE_SECONDS = 240
+SEASONAL_OVERVIEW_VERSION = "seasonal-overview-v1"
 
 
 def _digest(value: Any) -> str:
@@ -150,7 +153,8 @@ def _remember(items: dict[str, dict[str, Any]], output: Path, report: Report,
         "start": int(report.period_start.timestamp()), "end": int(report.period_end.timestamp()),
         "generated": _micros(report.generated_at), "digest": digest, "lo": lo, "hi": hi,
         "comparisons": _has_dependencies(report),
-        "dirty": (previous["dirty"] if previous else 0) | RENDER | REGULATION,
+        "dirty": ((previous["dirty"] if previous else 0) | RENDER | REGULATION
+                  | (CANONICAL if previous and previous["entry"] is not None else 0)),
         "queued": previous["queued"] if previous and previous["dirty"] else _micros(now),
         "entry": previous["entry"] if previous else None,
         "json_stamp": previous["json_stamp"] if previous else ("" if cloud else _stamp(json_path)),
@@ -216,7 +220,9 @@ def _regulation_change(items: dict[str, dict[str, Any]], change: dict[str, Any],
 
 def _queue(items: dict[str, dict[str, Any]], latest_href: str, batch_size: int) -> list[dict[str, Any]]:
     return sorted((item for item in items.values() if item["dirty"]), key=lambda item: (
-        0 if item["href"] == latest_href else 1 if item["entry"] is None else 2,
+        0 if item["href"] == latest_href else
+        1 if item["entry"] is None else
+        2 if item["dirty"] & CANONICAL else 3,
         -item["start"] if item["entry"] is None else 0,
         item["queued"], item["href"],
     ))[:batch_size]
@@ -254,6 +260,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     from zont_analyzer.application.gas_tariffs import GasTariffStore
     from zont_analyzer.application.owner_context import OwnerContextStore
     from zont_analyzer.application.timezone import apply_device_timezone
+    from zont_analyzer.domain.periods import Period
     from zont_analyzer.reports.gas_validation import VIEW_VERSION as gas_validation_view
     from zont_analyzer.reports.renderers import VIEW_VERSION as report_view
 
@@ -290,6 +297,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         and meta_hint.get("ai_review") == review_digest and "count" in meta_hint
         and meta_hint.get("gas_validation_view") == gas_validation_view
         and meta_hint.get("report_view") == report_view
+        and meta_hint.get("seasonal_overview_view") == SEASONAL_OVERVIEW_VERSION
         and meta_hint.get("dirty_semantics") == DIRTY_SEMANTICS
         and "unpublished_count" in meta_hint
         and meta_hint.get("unpublished_basis") == _unpublished_basis(meta_hint)
@@ -341,6 +349,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         and meta_hint.get("ai_review") == review_digest and "count" in meta_hint
         and meta_hint.get("gas_validation_view") == gas_validation_view
         and meta_hint.get("report_view") == report_view
+        and meta_hint.get("seasonal_overview_view") == SEASONAL_OVERVIEW_VERSION
         and meta_hint.get("dirty_semantics") == DIRTY_SEMANTICS
         and "unpublished_count" in meta_hint
         and meta_hint.get("unpublished_basis") == _unpublished_basis(meta_hint)
@@ -391,7 +400,10 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
             scope, identifier = str(change["scope"]), str(change["identifier"])
             if scope == "report" and not recovering:
                 report = runtime.db.report(identifier)
-                if report is not None and _remember(items, output, report, now, cloud=cloud is not None):
+                if report is None:
+                    continue
+                changed = _remember(items, output, report, now, cloud=cloud is not None)
+                if changed and report.kind == "daily":
                     _dependents(items, report, now, db=runtime.db)
             elif scope == "render":
                 _enqueue(items, RENDER, now, lambda item: item["report_id"] == identifier)  # noqa: B023
@@ -461,8 +473,11 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         # Existing models already contain the validation evidence. Republish
         # the view through bounded batches without recalibrating the archive.
         _enqueue(items, RENDER, now)
+    if not partial and meta.get("seasonal_overview_view") != SEASONAL_OVERVIEW_VERSION:
+        _enqueue(items, RENDER, now, lambda item: item["kind"] == "seasonal")
     meta["gas_validation_view"] = gas_validation_view
     meta["report_view"] = report_view
+    meta["seasonal_overview_view"] = SEASONAL_OVERVIEW_VERSION
 
     if not partial:
         hrefs = sorted(items)
@@ -541,6 +556,33 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 added.discard(item["href"])
                 requeued.pop(item["href"], None)
                 continue
+            if report.kind == "seasonal" and (
+                not isinstance(report.context.get("seasonal_overview"), dict)
+                or report.context["seasonal_overview"].get("algorithm_version") != SEASONAL_OVERVIEW_VERSION
+            ):
+                from .seasonal_overview import build_seasonal_overview
+
+                saved_period = report.context.get("period")
+                observed_end = report.period_end
+                if isinstance(saved_period, dict):
+                    raw_observed_end = saved_period.get("observed_end")
+                    if isinstance(raw_observed_end, str):
+                        try:
+                            observed_end = datetime.fromisoformat(raw_observed_end.replace("Z", "+00:00"))
+                        except ValueError:
+                            observed_end = report.period_end
+                period = Period(
+                    kind="seasonal", start=report.period_start, end=report.period_end,
+                    observed_end=observed_end, timezone=report.timezone,
+                    complete=observed_end == report.period_end,
+                )
+                overview = build_seasonal_overview(runtime.db, period)
+                refreshed = report.model_copy(update={
+                    "context": {**report.context, "seasonal_overview": overview},
+                })
+                if not runtime.db.reports.replace_context(report, refreshed, None, None):
+                    raise RuntimeError("report changed during seasonal overview refresh; retry publication")
+                report = refreshed
             if item["dirty"] & SETTINGS:
                 from .settings_history import refresh_settings_history
 
