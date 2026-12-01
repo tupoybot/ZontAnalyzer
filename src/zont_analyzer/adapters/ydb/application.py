@@ -24,6 +24,10 @@ from .reports import ReportRepository
 from .sample_bounds import sample_bounds
 from .telemetry import TelemetryRepository, bump_revision, encode, utc_seconds
 
+SAMPLE_QUERY_FIRST_PAGE = 256
+SAMPLE_READ_TABLE_PAGE = 8192
+SAMPLE_QUERY_TAIL_SECONDS = 128
+
 
 class Database:
     def __init__(self, config: YdbConfig | YdbDatabase) -> None:
@@ -147,13 +151,77 @@ class Database:
         self.storage.transaction(write)
 
     def _samples(self, series_id: int, start: datetime, end: datetime) -> Iterator[dict[str, Any]]:
-        after = None
+        start_seconds, end_seconds = utc_seconds(start), utc_seconds(end)
+        if end_seconds <= start_seconds:
+            return
+
+        # A sentinel row lets small and exactly-at-threshold ranges stay on
+        # Query API. Only a genuinely longer prefix pays the ReadTable setup.
+        first_page = self.telemetry.read_samples(
+            series_id, start, end, limit=SAMPLE_QUERY_FIRST_PAGE + 1,
+        )
+        yield from first_page
+        if len(first_page) <= SAMPLE_QUERY_FIRST_PAGE:
+            return
+        first_timestamp = first_page[0]["timestamp_utc"]
+        after = first_page[-1]["timestamp_utc"]
+        del first_page
+
+        tail_slots = end_seconds - after - 1
+        elapsed = after - first_timestamp
+        # A single bounded Query API probe avoids paying ReadTable setup for
+        # a short, regularly sampled suffix. The estimate selects the API
+        # only; a full probe always continues below, so correctness never
+        # depends on sample cadence being regular.
+        if (tail_slots > SAMPLE_QUERY_TAIL_SECONDS and elapsed > 0
+                and tail_slots * SAMPLE_QUERY_FIRST_PAGE
+                <= SAMPLE_QUERY_TAIL_SECONDS * elapsed):
+            probe = self.telemetry.read_samples(
+                series_id, start, end, after=after, limit=SAMPLE_QUERY_TAIL_SECONDS,
+            )
+            yield from probe
+            if len(probe) < SAMPLE_QUERY_TAIL_SECONDS:
+                return
+            after = probe[-1]["timestamp_utc"]
+            del probe
+
+        key_type = ydb.TupleType().add_element(ydb.PrimitiveType.Int64).add_element(ydb.PrimitiveType.Int64)
         while True:
-            page = self.telemetry.read_samples(series_id, start, end, after=after)
-            yield from page
-            if len(page) < 2000:
+            # Timestamps are unique integer seconds within one series. When
+            # the remaining interval has at most 128 possible keys, one
+            # bounded YQL page is cheaper than opening another stream.
+            tail_slots = end_seconds - after - 1
+            if tail_slots <= SAMPLE_QUERY_TAIL_SECONDS:
+                if tail_slots > 0:
+                    yield from self.telemetry.read_samples(
+                        series_id, start, end, after=after, limit=tail_slots,
+                    )
+                return
+
+            key_range = ydb.KeyRange(
+                ydb.KeyBound.exclusive((series_id, after), key_type),
+                ydb.KeyBound.exclusive((series_id, end_seconds), key_type),
+            )
+
+            def read_page(rows: Iterator[Any]) -> list[dict[str, Any]]:
+                # The RPC row_limit bounds the stream; consume it completely
+                # so the server can finish the request and return its metadata.
+                return [dict(row) for row in rows]
+
+            page = self.storage.read_table(
+                "telemetry_samples",
+                columns=["series_id", "timestamp_utc", "value_num", "value_text", "quality", "ingested_at"],
+                key_range=key_range,
+                consume=read_page,
+                row_limit=SAMPLE_READ_TABLE_PAGE,
+            )
+            if not page:
                 return
             after = page[-1]["timestamp_utc"]
+            yield from page
+            if len(page) < SAMPLE_READ_TABLE_PAGE:
+                return
+            del page
 
     def fetch_samples(self, series_id: int, start: datetime, end: datetime) -> list[tuple[datetime, float]]:
         return [(datetime.fromtimestamp(row["timestamp_utc"], UTC), float(row["value_num"]))
