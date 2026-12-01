@@ -6,7 +6,7 @@ does not diagnose a heating system from those measurements.
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -431,15 +431,22 @@ def _statistic(
     start: datetime,
     end: datetime,
     transform: Callable[[float], float] | None = None,
+    *,
+    cadence: float | None = None,
 ) -> EvidenceStatistic:
     samples = series.samples
-    cadence = _cadence_seconds(samples) if series.metadata.value_kind == "measurement" else 0.0
     if not samples:
         return EvidenceStatistic(coverage_pct=0, sample_count=0, source="derived")
-    points = [sample for sample in samples if start <= sample.timestamp <= end]
-    previous = next((sample for sample in reversed(samples) if sample.timestamp < start), None)
+    if cadence is None:
+        cadence = _cadence_seconds(samples) if series.metadata.value_kind == "measurement" else 0.0
+    first_point = bisect_left(samples, start, key=lambda sample: sample.timestamp)
+    after_last_point = bisect_right(samples, end, key=lambda sample: sample.timestamp)
+    points = samples[first_point:after_last_point]
+    previous = samples[first_point - 1] if first_point else None
+    first_unknown = bisect_right(series.unknown_at, start)
+    after_last_unknown = bisect_left(series.unknown_at, end)
     timeline = sorted({start, end, *(sample.timestamp for sample in points if start < sample.timestamp < end),
-                       *(at for at in series.unknown_at if start < at < end)})
+                       *series.unknown_at[first_unknown:after_last_unknown]})
     weighted = 0.0
     observed = 0.0
     values: list[float] = []
@@ -460,7 +467,7 @@ def _statistic(
             observed += seconds
             values.append(value)
             weights.append(seconds)
-    latest = next((sample for sample in reversed(samples) if sample.timestamp <= end), None)
+    latest = samples[after_last_point - 1] if after_last_point else None
     stale = ((end - latest.timestamp).total_seconds()
              if latest is not None and series.metadata.value_kind == "measurement" else None)
     first = values[0] if values else None
@@ -1059,25 +1066,29 @@ def _stat_over_intervals(series: SignalSeries, intervals: list[tuple[datetime, d
         return EvidenceStatistic(coverage_pct=0, sample_count=0, source=series.metadata.origin)
     # Split at raw sample times before aggregating, preserving time weights
     # rather than taking an unweighted median of per-cycle means.
-    pieces: list[tuple[datetime, datetime]] = []
+    samples = series.samples
+    cadence = _cadence_seconds(samples) if series.metadata.value_kind == "measurement" else 0.0
+    seconds: list[float] = []
+    weighted_values: list[float] = []
+    values: list[float] = []
+    value_weights: list[float] = []
+    sample_count = 0
     for left, right in intervals:
-        boundaries = sorted(
-            {left, right, *(sample.timestamp for sample in series.samples if left < sample.timestamp < right)}
-        )
-        pieces.extend(zip(boundaries, boundaries[1:], strict=False))
-    stats = [_statistic(series, left, right) for left, right in pieces]
-    seconds = [(right - left).total_seconds() for left, right in pieces]
-    observed = sum(duration * stat.coverage_pct / 100 for duration, stat in zip(seconds, stats, strict=True))
-    weighted = sum(
-        (stat.mean or 0) * duration * stat.coverage_pct / 100 for duration, stat in zip(seconds, stats, strict=True)
-    )
+        first = bisect_right(samples, left, key=lambda sample: sample.timestamp)
+        after_last = bisect_left(samples, right, key=lambda sample: sample.timestamp)
+        boundaries = sorted({left, right, *(sample.timestamp for sample in samples[first:after_last])})
+        for piece_start, piece_end in zip(boundaries, boundaries[1:], strict=False):
+            stat = _statistic(series, piece_start, piece_end, cadence=cadence)
+            duration = (piece_end - piece_start).total_seconds()
+            seconds.append(duration)
+            sample_count += stat.sample_count
+            if stat.mean is not None:
+                values.append(stat.mean)
+                value_weights.append(duration * stat.coverage_pct / 100)
+                weighted_values.append((stat.mean or 0) * duration * stat.coverage_pct / 100)
+    observed = sum(value_weights)
+    weighted = sum(weighted_values)
     total = sum(seconds)
-    values = [stat.mean for stat in stats if stat.mean is not None]
-    value_weights = [
-        duration * stat.coverage_pct / 100
-        for duration, stat in zip(seconds, stats, strict=True)
-        if stat.mean is not None
-    ]
     return EvidenceStatistic(
         mean=round(weighted / observed, 4) if observed else None,
         minimum=min(values) if values else None,
@@ -1090,7 +1101,7 @@ def _stat_over_intervals(series: SignalSeries, intervals: list[tuple[datetime, d
         slope_per_hour=None,
         coverage_pct=round(observed / total * 100, 2) if total else 0,
         stale_seconds=None,
-        sample_count=sum(stat.sample_count for stat in stats),
+        sample_count=sample_count,
         source="derived",
     )
 
