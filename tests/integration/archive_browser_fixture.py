@@ -109,8 +109,16 @@ season_report.metrics = [MetricValue(id="room", name="mean_temperature_c", value
 season_report.ai_used = True
 season_report.summary = ("Синтетический вывод ИИ за сезон. Осень стала теплее, но смена источника "
                          "ограничивает сравнение средней температуры дома.")
-season_report.context["gas"].pop("reliability_index_pct", None)
-season_report.context["gas"].pop("ai_stale", None)
+season_cost = {"status": "available", "amounts": [{"currency": "RUB", "amount": "233.01"}]}
+season_report.context["gas"] = {
+    "algorithm_version": "gas-season-monthly-v1", "status": "estimated", "scope": "boiler",
+    "volume_m3": 22.9, "cost": season_cost,
+    "purpose_split": {
+        "status": "estimated", "total_modelled_m3": 22.9, "unallocated_m3": 0,
+        "components": {"heating": {"volume_m3": 16.4}, "dhw": {"volume_m3": 6.2},
+                       "purpose_unknown": {"volume_m3": .3}},
+    },
+}
 season_days = {
     date(2026, 9, 1): {"room_c": 22.0, "room_segment": 0, "outdoor_c": 11.0, "outdoor_segment": 0},
     date(2026, 9, 2): {"room_c": 22.3, "room_segment": 0, "target_c": 21.0, "target_segment": 0},
@@ -125,10 +133,7 @@ season_report.context["seasonal_overview"] = {
              for day in season_dates],
     "months": [
         {"month": "2026-09", "expected_days": 30, "included_days": 4, "room_mixed_sources": True,
-         "outdoor_c": 11, "outdoor_coverage_pct": 22, "gas_volume_m3": 22.9, "gas_included_days": 3,
-         "gas_accuracy": {"measured_days": 1, "estimated_days": 2, "mixed_scopes": True}, "gas_totals": [
-             {"scope": "boiler", "days": 2, "volume_m3": 15.4}, {"scope": "whole_meter", "days": 1, "volume_m3": 7.5},
-         ]},
+         "outdoor_c": 11, "outdoor_coverage_pct": 22, "gas_volume_m3": 22.9, "gas_cost": season_cost},
         {"month": "2026-10", "expected_days": 31, "included_days": 1, "outdoor_c": 5.2,
          "heating_flame_hours": 4.1, "heating_days": 1},
     ],

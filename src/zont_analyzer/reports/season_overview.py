@@ -160,16 +160,8 @@ def _period_temperature(month: dict[str, Any], field: str) -> str:
 
 
 def _month_gas(month: dict[str, Any]) -> str:
-    lines = ui.selected_gas_total_lines({
-        "volume_m3": month.get("gas_volume_m3"),
-        "included_days": month.get("gas_included_days"),
-        "expected_days": month.get("expected_days"),
-        "accuracy": month.get("gas_accuracy"),
-        "scope_totals": month.get("gas_totals"),
-    })
-    if not lines:
-        return "—"
-    return f"<strong>{escape(lines[0])}</strong>" + "".join(f"<small>{escape(line)}</small>" for line in lines[1:])
+    volume = month.get("gas_volume_m3")
+    return escape(ui._volume_and_cost(volume, month.get("gas_cost"))) if _value(volume) else "—"
 
 
 def _month_bounds(month: dict[str, Any], timezone: str) -> str:
@@ -215,8 +207,8 @@ def render_season_months(report: Report) -> str:
         '<h2 id="season-months-title">Итоги по месяцам</h2>'
         '<div class="season-table-scroll" tabindex="0" role="region" aria-label="Сравнение месяцев">'
         '<table class="season-table"><caption>Средние температуры, время работы горелки на отопление и расход газа '
-        'по сохранённым дням. Прочерк означает отсутствие сопоставимого значения. Сумма газа включает одно '
-        'выбранное значение за день.</caption><thead><tr><th scope="col">Месяц</th><th scope="col">Дни</th>'
+        'за показанные интервалы. Прочерк означает отсутствие сопоставимого значения.</caption>'
+        '<thead><tr><th scope="col">Месяц</th><th scope="col">Дни</th>'
         '<th scope="col">Дома</th><th scope="col">Уставка</th><th scope="col">На улице</th>'
         '<th scope="col">Горелка на отопление</th><th scope="col">Газ</th></tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table></div></section>'

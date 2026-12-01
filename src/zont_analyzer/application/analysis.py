@@ -54,7 +54,7 @@ from zont_analyzer.application.reasoning_context import (
     reasoning_payload,
     report_facts_fingerprint,
 )
-from zont_analyzer.application.seasonal_overview import SeasonalOverview
+from zont_analyzer.application.seasonal_overview import build_seasonal_report_context
 from zont_analyzer.config import AppConfig
 from zont_analyzer.domain import AnalysisResult, DetectedEvent, MetricValue, QualityResult, Recommendation, Report
 from zont_analyzer.domain.periods import Period, SeasonBoundaries, midnight, season_period
@@ -856,18 +856,13 @@ class AnalysisService:
         if gas_service is not None:
             if kind in CALENDAR_GAS_KINDS:
                 if "gas" not in control_context:
-                    aggregation = DailyGasAggregation(period)
-                    overview = SeasonalOverview(period) if kind == "seasonal" else None
-                    for day_report in self.db.daily_reports(start, end, timezone=period.timezone):
-                        aggregation.include(day_report)
-                        if overview is not None:
-                            overview.include(day_report)
-                    control_context["gas"], control_context["gas_savings"] = aggregation.contexts()
-                    if overview is not None:
-                        gas = control_context["gas"]
-                        season_context = overview.build(gas)
-                        control_context["seasonal_overview"] = season_context
-                        gas["aggregation"]["selected_total"] = season_context["gas_selected_total"]
+                    if kind == "seasonal":
+                        control_context.update(build_seasonal_report_context(self.db, period))
+                    else:
+                        aggregation = DailyGasAggregation(period)
+                        for day_report in self.db.daily_reports(start, end, timezone=period.timezone):
+                            aggregation.include(day_report)
+                        control_context["gas"], control_context["gas_savings"] = aggregation.contexts()
             else:
                 control_context["gas"] = gas_service.context(start, end, complete=period.complete)
                 control_context["gas_savings"] = gas_service.savings(end)

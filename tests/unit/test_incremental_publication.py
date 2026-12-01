@@ -255,7 +255,7 @@ def test_legacy_seasonal_overview_is_saved_once_and_view_refresh_is_selective(
 
     calls = 0
     dependent_calls = 0
-    original_build = seasonal_overview.build_seasonal_overview
+    original_build = seasonal_overview.build_seasonal_report_context
     original_dependents = incremental_publication._dependents
 
     def count_build(db, period):
@@ -268,7 +268,7 @@ def test_legacy_seasonal_overview_is_saved_once_and_view_refresh_is_selective(
         dependent_calls += 1
         return original_dependents(items, report, now, db=db)
 
-    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview", count_build)
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_report_context", count_build)
     monkeypatch.setattr(incremental_publication, "_dependents", track_dependents)
     monkeypatch.setattr(chart_data, "build_chart_data",
                         lambda *args: pytest.fail("legacy enrichment reread raw seasonal telemetry"))
@@ -279,14 +279,14 @@ def test_legacy_seasonal_overview_is_saved_once_and_view_refresh_is_selective(
     assert result["pending_reports"] == 0
     assert calls == 1
     assert dependent_calls == 0
-    assert saved.context["seasonal_overview"]["algorithm_version"] == "seasonal-overview-v1"
+    assert saved.context["seasonal_overview"]["algorithm_version"] == "seasonal-overview-v2"
     assert saved.generated_at == seasonal.generated_at and saved.summary == seasonal.summary
     assert "2024-09-01" in publication.archive_paths(output, saved)[0].read_text()
     assert json.loads(publication.archive_paths(output, saved)[1].read_text())["context"][
         "seasonal_overview"]["expected_days"] == 91
     assert all(runtime.db.report(report.id).context.get("seasonal_overview") is None for report in daily)
 
-    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview",
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_report_context",
                         lambda *args: pytest.fail("idle publication reread daily reports"))
     assert publication.publish_reports(runtime)["rendered_reports"] == 0
 
@@ -311,26 +311,130 @@ def test_local_direct_publish_enriches_legacy_season_once(tmp_path: Path, monkey
     )
     runtime.db.save_report(report, "legacy")
     calls = 0
-    original_build = seasonal_overview.build_seasonal_overview
+    original_build = seasonal_overview.build_seasonal_report_context
 
     def count_build(db, period):
         nonlocal calls
         calls += 1
         return original_build(db, period)
 
-    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview", count_build)
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_report_context", count_build)
     publication.publish_report(runtime, report.id)
     output = reports_directory(runtime)
     saved = runtime.db.report(report.id)
     assert calls == 1
     assert saved.context["seasonal_overview"]["expected_days"] == 91
     assert json.loads(publication.archive_paths(output, saved)[1].read_text())["context"][
-        "seasonal_overview"]["algorithm_version"] == "seasonal-overview-v1"
+        "seasonal_overview"]["algorithm_version"] == "seasonal-overview-v2"
 
-    monkeypatch.setattr(seasonal_overview, "build_seasonal_overview",
+    monkeypatch.setattr(seasonal_overview, "build_seasonal_report_context",
                         lambda *args: pytest.fail("direct republish rebuilt saved seasonal overview"))
     publication.publish_report(runtime, report.id)
     assert calls == 1
+
+
+@pytest.mark.ydb
+def test_monthly_gas_cost_change_refreshes_seasonal_canonical_without_archive_fanout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from zont_analyzer.application.seasonal_overview import build_seasonal_report_context
+    from zont_analyzer.domain import QualityResult, Report
+    from zont_analyzer.domain.periods import Period
+
+    runtime = _runtime(tmp_path)
+    starts = [datetime(2024, month, 1, tzinfo=UTC) for month in (9, 10, 11)]
+    ends = [datetime(2024, month, 1, tzinfo=UTC) for month in (10, 11, 12)]
+    monthly: list[Report] = []
+    for start, end, volume, cost in zip(starts, ends, (10, 20, 30), (100, 200, 300), strict=True):
+        days = (end - start).days
+        monthly.append(Report(
+            id=f"report:monthly:{int(start.timestamp())}:report-v2", kind="monthly",
+            period_start=start, period_end=end, generated_at=end + timedelta(hours=1),
+            timezone="UTC", summary="monthly canonical", quality=QualityResult(
+                score=0.9, coverage_pct=100, max_gap_seconds=0, stuck_pct=0,
+                implausible_jumps=0, sample_count=10,
+            ),
+            context={"gas": {
+                "algorithm_version": "gas-season-monthly-v1", "status": "estimated",
+                "scope": "boiler", "volume_m3": volume, "lower_m3": volume - 1,
+                "upper_m3": volume + 1, "coverage_pct": 100,
+                "cost": {"status": "available", "amounts": [
+                    {"currency": "RUB", "amount": str(cost)},
+                ], "coverage_pct": 100},
+                "aggregation": {"available_days": days},
+            }},
+        ))
+    for report in monthly:
+        runtime.db.save_report(report, "monthly")
+    season_period = Period(
+        kind="seasonal", start=starts[0], end=ends[-1], observed_end=ends[-1],
+        timezone="UTC", complete=True,
+    )
+    facts = build_seasonal_report_context(runtime.db, season_period)
+    seasonal = Report(
+        id="seasonal:canonical-month-dependency", kind="seasonal",
+        period_start=starts[0], period_end=ends[-1], generated_at=ends[-1] + timedelta(hours=1),
+        timezone="UTC", context={**facts, "ai_provenance": {"model": "synthetic-model"}},
+        quality=QualityResult(score=0.9, coverage_pct=100, max_gap_seconds=0, stuck_pct=0,
+                              implausible_jumps=0, sample_count=30),
+        summary="saved seasonal analysis", ai_used=True,
+    )
+    runtime.db.save_report(seasonal, "seasonal")
+    publication.publish_reports(runtime, batch_size=100)
+    before_ai = runtime.db.report(seasonal.id)
+    assert before_ai.context["seasonal_overview"]["months"][0]["gas_volume_m3"] == 10
+    assert before_ai.context["gas"]["cost"]["amounts"][0]["amount"] == "600"
+
+    ai_only = runtime.db.report(monthly[0].id).model_copy(update={
+        "summary": "monthly AI narrative changed",
+        "generated_at": monthly[0].generated_at + timedelta(seconds=1),
+        "ai_used": True,
+        "context": {**monthly[0].context, "ai_provenance": {"model": "synthetic-monthly-model"}},
+    })
+    runtime.db.save_report(ai_only, "monthly AI-only change")
+    ai_only_result = publication.publish_reports(runtime, batch_size=8)
+    assert ai_only_result["rendered_reports"] == 1
+    assert ai_only_result["pending_reports"] == 0
+    assert runtime.db.report(seasonal.id).context["seasonal_overview"] == (
+        before_ai.context["seasonal_overview"]
+    )
+
+    changed = runtime.db.report(monthly[0].id).model_copy(deep=True)
+    changed.context["gas"]["volume_m3"] = 12
+    changed.context["gas"]["lower_m3"] = 11
+    changed.context["gas"]["upper_m3"] = 13
+    changed.context["gas"]["cost"]["amounts"][0]["amount"] = "125"
+    changed.generated_at += timedelta(seconds=1)
+    runtime.db.save_report(changed, "monthly gas and price changed")
+
+    monkeypatch.setattr(GasService, "__init__",
+                        lambda *args: pytest.fail("monthly gas dependency recalculated the model"))
+    monkeypatch.setattr("zont_analyzer.application.incremental_publication._dependents",
+                        lambda *args, **kwargs: pytest.fail("monthly report fanned out regulation work"))
+    result = publication.publish_reports(runtime, batch_size=8)
+
+    output = Path(result["manifest"]).parent
+    refreshed = runtime.db.report(seasonal.id)
+    september = next(row for row in refreshed.context["seasonal_overview"]["months"]
+                     if row["month"] == "2024-09")
+    assert result["rendered_reports"] == 2
+    assert result["pending_reports"] == 0
+    assert september["gas_source"] == "monthly_report"
+    assert september["gas_volume_m3"] == 12
+    assert september["gas_cost"]["amounts"][0]["amount"] == "125"
+    assert refreshed.context["gas"]["cost"]["amounts"][0]["amount"] == "625"
+    assert refreshed.context["gas_interpretation_stale"] is True
+    assert refreshed.context["gas"]["ai_stale"] is True
+    assert refreshed.context["ai_provenance"] == before_ai.context["ai_provenance"]
+    assert refreshed.generated_at == seasonal.generated_at
+    exported = json.loads(publication.archive_paths(output, refreshed)[1].read_text())
+    assert exported["context"]["seasonal_overview"]["months"][0]["gas_cost"]["amounts"][0][
+        "amount"
+    ] == "125"
+    page = publication.archive_paths(output, refreshed)[0].read_text()
+    assert "12,00 м³" in page and "625,00 руб." in page
 
 
 @pytest.mark.ydb

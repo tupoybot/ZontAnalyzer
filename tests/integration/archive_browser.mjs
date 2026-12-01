@@ -585,10 +585,12 @@ try {
     const months = page.locator('.season-months');
     assert.equal(await months.getByRole('rowheader', {name:'Сентябрь 2026'}).isVisible(), true);
     assert.match(await months.innerText(), /Менялся источник/);
-    assert.match(await months.innerText(), /22,90 м³/);
-    assert.match(await months.innerText(), /кот(?:[её]л|ла)/i);
-    assert.match(await months.innerText(), /сч[её]тчик/i);
-    assert.doesNotMatch(await months.innerText(), /15,40 м³|7,50 м³/, 'daily gas sources do not show competing totals');
+    assert.match(await months.innerText(), /22,90 м³ · 233,01 руб\./);
+    const seasonGas = page.locator('.overview .kpi-gas-strip');
+    assert.deepEqual(await seasonGas.locator('.gas-kpi-total strong .gas-kpi-value').allInnerTexts(),
+      ['22,90 м³', '· 233,01 руб.']);
+    assert.equal(await seasonGas.locator('.gas-distribution-bar > span').count(), 3);
+    assert.equal(await page.locator('.gas-period-card').evaluate(node => node.open), false);
     assert.equal(await comparison.getByText('Прошлая осень', {exact:true}).isVisible(), true);
     assert.equal(await comparison.getByText('22.3', {exact:true}).isVisible(), true);
     assert.match(await comparison.textContent(), /Различается погода/);

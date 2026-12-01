@@ -9,15 +9,21 @@ from math import fsum, isfinite
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from zont_analyzer.application.gas_aggregation import DailyGasAggregation, expected_days
+from pydantic import ValidationError
+
+from zont_analyzer.analytics.burner_usage import burner_usage
+from zont_analyzer.application.gas_aggregation import DailyGasAggregation, _purpose_split, expected_days
+from zont_analyzer.application.gas_cost import scale_cost, sum_daily_gas_costs
 from zont_analyzer.domain import Report
 from zont_analyzer.domain.periods import Period, calendar_period
 
 if TYPE_CHECKING:
     from zont_analyzer.adapters.ydb.application import Database
 
-ALGORITHM_VERSION = "seasonal-overview-v1"
+ALGORITHM_VERSION = "seasonal-overview-v2"
+SEASONAL_GAS_VERSION = "gas-season-monthly-v1"
 _ROLES = ("room", "target", "outdoor")
+_FLAME_HOUR_FIELDS = ("flame_hours", "heating_flame_hours", "dhw_flame_hours", "purpose_unknown_flame_hours")
 _GAS_SCOPES = frozenset({"boiler", "shared_meter", "whole_meter", "mixed"})
 
 
@@ -143,12 +149,198 @@ def _selected_gas_total(
     }
 
 
+def _nonnegative(value: Any) -> float | None:
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
+def _sum_field(rows: list[dict[str, Any]], field: str, *, complete: bool = False) -> float | None:
+    values = [value for row in rows if (value := _nonnegative(row.get(field))) is not None]
+    return fsum(values) if values and (not complete or len(values) == len(rows)) else None
+
+
+def _validation(gas: dict[str, Any]) -> tuple[str, float, int] | None:
+    model = _mapping(gas.get("model"))
+    error = _nonnegative(model.get("validation_relative_error"))
+    intervals = model.get("heldout_interval_count")
+    version = gas.get("model_version")
+    if (isinstance(version, str) and version and error is not None
+            and isfinite(error * 100) and type(intervals) is int and intervals > 0):
+        return version, error, intervals
+    return None
+
+
+def _bounds(gas: dict[str, Any], volume: float | None) -> tuple[float | None, float | None]:
+    lower, upper = _nonnegative(gas.get("lower_m3")), _nonnegative(gas.get("upper_m3"))
+    if volume is not None and lower is not None and upper is not None and lower <= volume <= upper:
+        return lower, upper
+    return None, None
+
+
+def _monthly_gas_summary(gas: dict[str, Any], expected: int) -> dict[str, Any]:
+    volume = _nonnegative(gas.get("volume_m3")) if gas.get("status") != "unknown" else None
+    status = str(gas.get("status") or "estimated")
+    included = _mapping(gas.get("aggregation")).get("available_days")
+    if type(included) is not int:
+        daily = gas.get("daily")
+        included = (sum(_nonnegative(_mapping(day).get("volume_m3")) is not None for day in daily)
+                    if isinstance(daily, list) else None)
+    if type(included) is int:
+        included = min(expected, max(0, included))
+    elif _coverage(gas.get("coverage_pct")) == 100 and status != "partial" and volume is not None:
+        included = expected
+    else:
+        included = 0 if volume is None else None
+    scope = str(gas.get("scope") or "unknown")
+    lower, upper = _bounds(gas, volume)
+    validation = _validation(gas)
+    if volume is None:
+        included = 0
+    return {
+        "volume_m3": volume,
+        "included_days": included,
+        "expected_days": expected,
+        "accuracy": {
+            "measured_days": included if status == "measured" else 0,
+            "estimated_days": included if status not in {"measured", "partial", "extrapolated"} else 0,
+            "extrapolated_days": included if status == "extrapolated" else 0,
+            "partial_days": included if status == "partial" else 0,
+            "telemetry_coverage_pct": _coverage(gas.get("coverage_pct")),
+            "uncertainty_pct": None,
+            "lower_m3": lower,
+            "upper_m3": upper,
+            "model_validation": (
+                [{"estimated_days": included, "relative_error_pct": round(validation[1] * 100, 4),
+                  "heldout_interval_count": validation[2]}]
+                if validation is not None and volume is not None and status != "measured" else []
+            ),
+            "mixed_scopes": scope == "mixed",
+        },
+        "scope_totals": [{"scope": scope, "days": included, "volume_m3": volume}] if volume is not None else [],
+    }
+
+
+def _covered_hours(rows: list[dict[str, Any]]) -> float | None:
+    values: list[float] = []
+    for row in rows:
+        hours = _nonnegative(row.get("observed_hours"))
+        coverage = _coverage(row["accuracy"].get("telemetry_coverage_pct"))
+        if hours is not None:
+            values.append(min(row["hours"], hours))
+        elif coverage is not None:
+            values.append(row["hours"] * coverage / 100)
+    return fsum(values) if values else None
+
+
+def _season_gas(
+    rows: list[dict[str, Any]], period: Period, expected_days_count: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    period_hours = (period.observed_end.astimezone(UTC) - period.start.astimezone(UTC)).total_seconds() / 3600
+    known = [row for row in rows if row["volume_m3"] is not None]
+    volume = _sum_field(known, "volume_m3")
+    complete = bool(known) and len(known) == len(rows) and all(
+        row["status"] != "partial" for row in known
+    )
+    status = "unknown"
+    if known:
+        statuses = {row["status"] for row in known}
+        status = ("partial" if not complete else "measured" if statuses == {"measured"} else
+                  "extrapolated" if "extrapolated" in statuses else "estimated")
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in known:
+        for scope in row["scope_totals"]:
+            grouped[scope["scope"]].append(scope)
+    scope_totals = [
+        {"scope": key,
+         "days": int(days) if (days := _sum_field(items, "days", complete=True)) is not None else None,
+         "volume_m3": _sum_field(items, "volume_m3")}
+        for key, items in sorted(grouped.items())
+    ]
+    scope = next(iter(grouped)) if len(grouped) == 1 else "mixed" if grouped else "unknown"
+    days = _sum_field(rows, "included_days", complete=True)
+    observed = _covered_hours(rows)
+    coverage = observed / period_hours * 100 if observed is not None and period_hours else None
+    cost = sum_daily_gas_costs(known, period_hours=period_hours, timezone=period.timezone,
+                               limitation="incomplete_gas_months")
+    cost["basis"] = "saved_monthly_cards"
+    cost["limitations"] = [
+        code.replace("saved_daily_cost_", "saved_month_cost_") for code in cost["limitations"]
+    ]
+    accuracy_rows = [row["accuracy"] for row in known]
+    lower = _sum_field(accuracy_rows, "lower_m3", complete=True)
+    upper = _sum_field(accuracy_rows, "upper_m3", complete=True)
+    accuracy: dict[str, Any] = {
+        field: int(count) if (count := _sum_field(accuracy_rows, field, complete=True)) is not None
+        else (0 if not accuracy_rows else None)
+        for field in ("measured_days", "estimated_days", "extrapolated_days", "partial_days")
+    }
+    accuracy.update(
+        telemetry_coverage_pct=round(coverage, 2) if coverage is not None else None,
+        uncertainty_pct=None, lower_m3=lower, upper_m3=upper, mixed_scopes=scope == "mixed",
+        model_validation=[item for row in accuracy_rows for item in row["model_validation"]],
+    )
+    summary = {
+        "volume_m3": volume, "cost": cost, "included_days": int(days) if days is not None else None,
+        "expected_days": expected_days_count, "accuracy": accuracy, "scope_totals": scope_totals,
+    }
+    gas: dict[str, Any] = {
+        "algorithm_version": SEASONAL_GAS_VERSION, "epistemic_level": "derived",
+        "scope": scope, "status": status, "volume_m3": volume, "cost": cost,
+        "lower_m3": lower, "upper_m3": upper, "observed_days": summary["included_days"],
+        "observed_hours": observed, "coverage_pct": coverage, "complete": period.complete,
+        "average_daily_m3": volume / expected_days_count if complete and expected_days_count
+        and volume is not None else None,
+        "source": "Сохранённые месячные отчёты и завершённые дни на неполных краях сезона.",
+        "uncertainty_method": "Сумма сохранённых границ за включённые интервалы.",
+        "reasons": [], "ai_stale": False,
+        "aggregation": {
+            "expected_days": expected_days_count, "available_days": summary["included_days"],
+            "complete_volume": complete, "month_sources": [row["source"] for row in rows],
+        },
+        **{field: _sum_field(rows, field) for field in _FLAME_HOUR_FIELDS},
+    }
+    gas.update(burner_usage(gas, period_hours))
+    if complete and expected_days_count:
+        gas["average_daily_cost"] = scale_cost(cost, 1 / expected_days_count, basis="average_daily_from_period_cost")
+        gas["average_weekly_cost"] = scale_cost(cost, 7 / expected_days_count, basis="average_weekly_from_period_cost")
+        gas["average_weekly_m3"] = (gas["average_daily_m3"] or 0) * 7
+    split = _purpose_split(rows, period_hours=period_hours, timezone=period.timezone)
+    if split is not None:
+        purpose_days = _sum_field(
+            [row for row in rows if _mapping(row.get("purpose_split")).get("status") in {"estimated", "partial"}],
+            "included_days", complete=True,
+        )
+        split.update(included_days=int(purpose_days) if purpose_days is not None else None,
+                     expected_days=expected_days_count)
+        gas["purpose_split"] = split
+    return gas, summary
+
+
+
 class SeasonalOverview:
     def __init__(self, period: Period) -> None:
         self.period = period
         self._expected = {start: (day.isoformat(), end) for day, start, end in expected_days(period)}
         self._temperatures: dict[str, dict[str, _Temperature]] = {}
         self._gas_validation: dict[str, tuple[str, float, int]] = {}
+        zone = ZoneInfo(period.timezone)
+        start = period.start.astimezone(UTC)
+        end = period.observed_end.astimezone(UTC)
+        cursor = start.astimezone(zone).date()
+        self._months: list[tuple[str, datetime, datetime, DailyGasAggregation | None]] = []
+        while True:
+            bounds = calendar_period("monthly", cursor, period.timezone)
+            left, right = max(start, bounds.start), min(end, bounds.end)
+            edge = None
+            if (left, right) != (bounds.start, bounds.end):
+                edge = DailyGasAggregation(Period(
+                    kind="monthly", start=left, end=right, observed_end=right, complete=True, timezone=period.timezone,
+                ))
+            self._months.append((cursor.isoformat()[:7], left, right, edge))
+            if bounds.end >= end:
+                break
+            cursor = bounds.end.astimezone(zone).date()
+        self._edges = {month: edge for month, _start, _end, edge in self._months if edge is not None}
 
     def include(self, report: Report) -> None:
         expected = self._expected.get(report.period_start)
@@ -157,14 +349,13 @@ class SeasonalOverview:
         day, end = expected
         if report.period_end == end and report.generated_at >= end and day not in self._temperatures:
             self._temperatures[day] = _temperatures(report)
-            gas = _mapping(report.context.get("gas"))
-            model = _mapping(gas.get("model"))
-            error = _number(model.get("validation_relative_error"))
-            intervals = model.get("heldout_interval_count")
-            version = gas.get("model_version")
-            if (isinstance(version, str) and version and error is not None and error >= 0
-                    and isfinite(error * 100) and type(intervals) is int and intervals > 0):
-                self._gas_validation[day] = (version, error, intervals)
+            edge = self._edges.get(day[:7])
+            if edge is not None:
+                edge.include(report)
+                validation = _validation(_mapping(report.context.get("gas")))
+                if validation is not None:
+                    self._gas_validation[day] = validation
+
 
     def _days(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -189,7 +380,6 @@ class SeasonalOverview:
 
     def _month(
         self, start: datetime, end: datetime, days: list[tuple[str, float]],
-        gas_by_day: dict[str, dict[str, Any]],
     ) -> dict[str, Any]:
         row: dict[str, Any] = {
             "start": start.isoformat(), "end": end.isoformat(), "expected_days": len(days),
@@ -213,66 +403,115 @@ class SeasonalOverview:
             row[f"{role}_days"] = len(weighted)
             row[f"{role}_mixed_sources"] = mixed_sources
 
-        heating_hours: list[float] = []
-        for day, day_duration in days:
-            gas = gas_by_day.get(day, {})
-            hours = _number(gas.get("heating_flame_hours"))
-            coverage = _coverage(gas.get("coverage_pct"))
-            if hours is not None and 0 <= hours <= day_duration / 3600 and coverage:
-                heating_hours.append(hours)
-        row["heating_days"] = len(heating_hours)
-        row["heating_flame_hours"] = round(fsum(heating_hours), 4) if heating_hours else None
-        gas_total = _selected_gas_total(days, gas_by_day)
-        row["gas_volume_m3"] = gas_total["volume_m3"]
-        row["gas_included_days"] = gas_total["included_days"]
-        row["gas_accuracy"] = gas_total["accuracy"]
-        row["gas_totals"] = gas_total["scope_totals"]
         return row
 
-    def build(self, gas: dict[str, Any]) -> dict[str, Any]:
+    def build(self, db: Database) -> dict[str, Any]:
         days_by_month: dict[str, list[tuple[str, float]]] = defaultdict(list)
         for start, (day, end) in self._expected.items():
             days_by_month[day[:7]].append((day, (end - start).total_seconds()))
-        gas_by_day = {row["day"]: {**row, "validation": self._gas_validation.get(row["day"])} for row in gas["daily"]}
-        zone = ZoneInfo(self.period.timezone)
-        start = self.period.start.astimezone(UTC)
-        observed_end = self.period.observed_end.astimezone(UTC)
-        cursor = start.astimezone(zone).date()
         months: list[dict[str, Any]] = []
-        while True:
-            period = calendar_period("monthly", cursor, self.period.timezone)
-            month = cursor.isoformat()[:7]
-            row = self._month(max(start, period.start), min(observed_end, period.end),
-                              days_by_month[month], gas_by_day)
-            months.append({"month": month, **row})
-            if period.end >= observed_end:
-                break
-            cursor = period.end.astimezone(zone).date()
-        return {
+        gas_rows: list[dict[str, Any]] = []
+        savings: dict[str, Any] = {
+            "status": "unknown", "comparisons": [],
+            "reason": "В сохранённых отчётах за сезон нет оценки экономии.",
+        }
+        for month, start, end, edge in self._months:
+            days = days_by_month[month]
+            row = self._month(start, end, days)
+            hours = (end - start).total_seconds() / 3600
+            saved: dict[str, Any] = {}
+            report_id = None
+            source = "missing_monthly_report"
+            if edge is not None:
+                source = "daily_edge"
+                saved, edge_savings = edge.contexts()
+                if edge_savings.get("source_report_id"):
+                    savings = edge_savings
+                by_day = {
+                    day["day"]: {**day, "validation": self._gas_validation.get(day["day"])} for day in saved["daily"]
+                }
+                gas = _selected_gas_total(days, by_day)
+                if saved["volume_m3"] is None and gas["volume_m3"] is not None:
+                    # An edge can contain several day scopes. Each selected day
+                    # contributes once, including its own already saved price.
+                    saved["cost"] = sum_daily_gas_costs(
+                        saved["daily"], period_hours=hours, timezone=self.period.timezone,
+                    )
+                heating_days = sum(
+                    value.get("heating_flame_hours") is not None and bool(_coverage(value.get("coverage_pct")))
+                    for value in by_day.values()
+                )
+            else:
+                report = db.report(f"report:monthly:{int(start.timestamp())}:report-v2")
+                if (report is not None and report.kind == "monthly" and report.period_start == start
+                        and report.period_end == end and report.generated_at >= end):
+                    source, report_id = "monthly_report", report.id
+                    saved = _mapping(report.context.get("gas"))
+                    report_savings = _mapping(report.context.get("gas_savings"))
+                    if report_savings:
+                        savings = {**report_savings, "source_report_id": report.id}
+                gas = _monthly_gas_summary(saved, len(days))
+                # Legacy monthly facts delimit burner hours, without a count
+                # of valid days for heating specifically.
+                heating_days = None
+            cost = saved.get("cost") if gas["volume_m3"] is not None else None
+            if isinstance(cost, dict) and "amounts" not in cost and "amount" in cost and "currency" in cost:
+                cost = {**cost, "amounts": [{"amount": cost["amount"], "currency": cost["currency"]}]}
+            row.update(
+                month=month, gas_source=source, gas_source_report_id=report_id,
+                gas_volume_m3=gas["volume_m3"], gas_cost=cost, gas_included_days=gas["included_days"],
+                gas_accuracy=gas["accuracy"], gas_totals=gas["scope_totals"],
+                heating_days=heating_days, heating_flame_hours=_nonnegative(saved.get("heating_flame_hours")),
+            )
+            months.append(row)
+            gas_rows.append({
+                **gas, "cost": cost, "start": start.isoformat(), "end": end.isoformat(),
+                "hours": hours, "source": source, "observed_hours": saved.get("observed_hours"),
+                "status": saved.get("status", "estimated"), "purpose_split": saved.get("purpose_split"),
+                **{field: saved.get(field) for field in _FLAME_HOUR_FIELDS},
+            })
+        gas, summary = _season_gas(gas_rows, self.period, len(self._expected))
+        overview = {
             "algorithm_version": ALGORITHM_VERSION, "timezone": self.period.timezone,
             "expected_days": len(self._expected), "included_days": len(self._temperatures),
-            "days": self._days(), "months": months,
-            "gas_selected_total": _selected_gas_total(
-                [day for month_days in days_by_month.values() for day in month_days], gas_by_day,
-            ),
+            "days": self._days(), "months": months, "gas_selected_total": summary,
         }
+        return {"seasonal_overview": overview, "gas": gas, "gas_savings": savings}
+
+
+def build_seasonal_report_context(db: Database, period: Period) -> dict[str, Any]:
+    """Build the presentation and gas facts without reading raw telemetry."""
+    overview = SeasonalOverview(period)
+    for daily in db.daily_reports(period.start, period.observed_end, timezone=period.timezone):
+        overview.include(daily)
+    return overview.build(db)
 
 
 def build_seasonal_overview(db: Database, period: Period) -> dict[str, Any]:
-    """Enrich an existing published report without regenerating its facts or AI."""
-    overview = SeasonalOverview(period)
-    gas = DailyGasAggregation(period)
-    for daily in db.daily_reports(period.start, period.observed_end, timezone=period.timezone):
-        overview.include(daily)
-        gas.include(daily)
-    context, _savings = gas.contexts()
-    return overview.build(context)
+    return _mapping(build_seasonal_report_context(db, period)["seasonal_overview"])
 
 
-def ensure_seasonal_overview(db: Database, report: Report) -> Report:
-    """CAS-save the presentation view once, retaining canonical facts and AI."""
+def seasonal_month_gas_facts(gas: dict[str, Any]) -> tuple[Any, ...]:
+    """Identify changes to monthly gas facts consumed by seasonal reports."""
+    cost = _mapping(gas.get("cost"))
+    split = _mapping(gas.get("purpose_split"))
+    components = _mapping(split.get("components"))
+    return (
+        gas.get("volume_m3"), cost.get("amounts", cost.get("amount")), cost.get("status"), cost.get("coverage_pct"),
+        cost.get("currency"), gas.get("scope"), gas.get("status"), gas.get("coverage_pct"),
+        _mapping(gas.get("aggregation")).get("available_days"), _validation(gas),
+        tuple(gas.get(field) for field in _FLAME_HOUR_FIELDS),
+        gas.get("lower_m3"), gas.get("upper_m3"), split.get("scope"), split.get("status"),
+        split.get("unallocated_m3"), _mapping(split.get("unallocated_cost")).get("amounts"),
+        [(name, _mapping(component).get("volume_m3"), _mapping(_mapping(component).get("cost")).get("amounts"))
+         for name, component in sorted(components.items())],
+    )
+
+
+def ensure_seasonal_overview(db: Database, report: Report, *, force: bool = False) -> Report:
+    """Refresh saved seasonal presentation and gas while preserving its historical AI."""
     saved = _mapping(report.context.get("seasonal_overview"))
-    if report.kind != "seasonal" or saved.get("algorithm_version") == ALGORITHM_VERSION:
+    if report.kind != "seasonal" or (not force and saved.get("algorithm_version") == ALGORITHM_VERSION):
         return report
 
     observed_end = report.period_end
@@ -290,12 +529,38 @@ def ensure_seasonal_overview(db: Database, report: Report) -> Report:
         observed_end=observed_end, timezone=report.timezone,
         complete=observed_end == report.period_end,
     )
-    refreshed = report.model_copy(update={
-        "context": {
-            **report.context,
-            "seasonal_overview": build_seasonal_overview(db, period),
-        },
-    })
+    try:
+        saved_calendar = Period.model_validate(saved_period)
+    except ValidationError:
+        pass
+    else:
+        if (saved_calendar.kind == "seasonal" and saved_calendar.timezone == report.timezone
+                and saved_calendar.start == report.period_start
+                and report.period_end in {saved_calendar.end, saved_calendar.observed_end}):
+            period = saved_calendar
+    new_facts = build_seasonal_report_context(db, period)
+    context = {**report.context, **new_facts}
+    old_gas = _mapping(report.context.get("gas"))
+    gas = new_facts["gas"]
+
+    def monthly_values(overview: dict[str, Any]) -> list[tuple[Any, ...]]:
+        return [
+            (row["month"], row.get("gas_source"), row.get("gas_volume_m3"),
+             _mapping(row.get("gas_cost")).get("amounts"), _mapping(row.get("gas_cost")).get("status"),
+             row.get("gas_included_days"), row.get("gas_accuracy"))
+            for row in overview.get("months", [])
+        ]
+
+    previous_visible = _mapping(_mapping(old_gas.get("aggregation")).get("selected_total"))
+    facts_changed = (seasonal_month_gas_facts(old_gas) != seasonal_month_gas_facts(gas)
+                     or (previous_visible and previous_visible.get("volume_m3") != gas.get("volume_m3"))
+                     or monthly_values(saved) != monthly_values(new_facts["seasonal_overview"]))
+    if report.ai_used and (facts_changed or old_gas.get("ai_stale") or context.get("gas_interpretation_stale")):
+        gas["ai_stale"] = True
+        context["gas_interpretation_stale"] = True
+    if context == report.context:
+        return report
+    refreshed = report.model_copy(update={"context": context})
     if not db.reports.replace_context(report, refreshed):
         raise RuntimeError("report changed during seasonal overview refresh; retry publication")
     return refreshed

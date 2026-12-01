@@ -633,6 +633,15 @@ def analysis_packet(
         for gas_key in ("gas", "gas_savings"):
             if isinstance(canonical_context.get(gas_key), dict):
                 canonical_context[gas_key] = _compact_gas(canonical_context[gas_key], gas_key)
+        season = canonical_context.get("seasonal_months")
+        if isinstance(season, dict):
+            # Tariff slices can fill the packet before all monthly volume and cost pairs fit.
+            months = season.get("months")
+            for row in [season.get("gas_total"), *(months if isinstance(months, list) else [])]:
+                if isinstance(row, dict):
+                    for cost_key in ("cost", "gas_cost"):
+                        if isinstance(row.get(cost_key), dict):
+                            row[cost_key].pop("slices", None)
     temporal_evidence = canonical_context.pop("temporal_evidence", None)
     canonical_metrics = [_json_value(metric.model_dump(mode="json")) for metric in metrics]
     canonical_events = [_json_value(event.model_dump(mode="json")) for event in events]
@@ -687,10 +696,13 @@ def analysis_packet(
         packet["provenance"]["seasonal_months"] = {
             "epistemic_level": "derived",
             "note": (
-                "Use the monthly changes in temperatures, heating hours and gas to explain the season. "
-                "gas_total selects one value per covered day. State its coverage and accuracy basis. "
-                "Daily bounds sum to an envelope with unknown statistical confidence. Model validation errors "
-                "refer to withheld whole meter intervals. Mixed scopes can include domestic gas on meter days."
+                "Use month-by-month temperatures, heating hours and gas to explain the season. For whole months, "
+                "gas_total.volume_m3 and gas_total.cost sum the volumes and currency amounts of the saved monthly "
+                "reports. Read each month's gas_volume_m3 and gas_cost together. These six inputs in a "
+                "three-month season are the basis for both displayed totals. Use the supplied totals and original "
+                "prices. A clipped month covers only "
+                "its included dates. Account for missing volumes or prices separately. Bounds describe model "
+                "sensitivity; model validation errors refer to withheld meter intervals."
             ),
         }
     evidence = _json_value(temporal_evidence) if temporal_evidence is not None else {}

@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import partial as bind_args
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -19,20 +20,22 @@ from zoneinfo import ZoneInfo
 from zont_analyzer.adapters.ydb.publication import PublicationRepository, queue_metrics
 from zont_analyzer.domain import Report
 
+from .seasonal_overview import ALGORITHM_VERSION as SEASONAL_OVERVIEW_VERSION
+
 if TYPE_CHECKING:
     from zont_analyzer.cloud.publication import CloudPublication
     from zont_analyzer.runtime import Runtime
 
 VERSION = "publication-v2"
 DIRTY_SEMANTICS = "regulation-v1"
-# Value 2 was the gas recalculation flag. Existing queue items also have
-# RENDER and can be drained normally without assigning a new meaning to 2.
-RENDER, COST, SETTINGS, REGULATION, CANONICAL = 1, 4, 8, 16, 32
+# Bit 2 marks a seasonal summary that must be refreshed from canonical monthly
+# gas facts. Old seasonal gas work can also use this bit and drains safely.
+RENDER, SEASONAL_REFRESH, COST, SETTINGS, REGULATION, CANONICAL = 1, 2, 4, 8, 16, 32
 # CANONICAL persists the short-lived priority for an edited published report
-# across batch boundaries; new reports still rank ahead of it.
+# across batch boundaries; new reports still rank ahead of it. SEASONAL_REFRESH
+# records a dependency on changed canonical monthly gas facts.
 AUDIT_SIZE = 16
 LEASE_SECONDS = 240
-SEASONAL_OVERVIEW_VERSION = "seasonal-overview-v1"
 
 
 def _digest(value: Any) -> str:
@@ -219,13 +222,73 @@ def _regulation_change(items: dict[str, dict[str, Any]], change: dict[str, Any],
 
 
 def _queue(items: dict[str, dict[str, Any]], latest_href: str, batch_size: int) -> list[dict[str, Any]]:
-    return sorted((item for item in items.values() if item["dirty"]), key=lambda item: (
-        0 if item["href"] == latest_href else
-        1 if item["entry"] is None else
-        2 if item["dirty"] & CANONICAL else 3,
-        -item["start"] if item["entry"] is None else 0,
-        item["queued"], item["href"],
-    ))[:batch_size]
+    seasonal_windows = [
+        (item["start"], item["end"]) for item in items.values()
+        if item["kind"] == "seasonal" and item["dirty"] & SEASONAL_REFRESH
+    ]
+
+    def cost_dependency(item: dict[str, Any]) -> bool:
+        return (
+            item["kind"] in {"daily", "monthly"} and bool(item["dirty"] & COST)
+            and any(item["start"] < end and item["end"] > start for start, end in seasonal_windows)
+        )
+
+    def priority(item: dict[str, Any]) -> tuple[int, int, int, str]:
+        rank = (
+            0 if item["href"] == latest_href else
+            1 if item["entry"] is None else
+            2 if item["dirty"] & CANONICAL else
+            3 if cost_dependency(item) else
+            4 if item["dirty"] & SEASONAL_REFRESH else 5
+        )
+        return (rank, -item["start"] if item["entry"] is None else 0,
+                item["queued"], item["href"])
+
+    return sorted((item for item in items.values() if item["dirty"]), key=priority)[:batch_size]
+
+
+def _published_report(item: dict[str, Any] | None, output: Path,
+                      cloud: CloudPublication | None) -> Report | None:
+    if item is None or item.get("entry") is None:
+        return None
+    try:
+        entry = json.loads(item["entry"])
+        if cloud is not None:
+            key = entry.get("json_key") if isinstance(entry, dict) else None
+            if not isinstance(key, str):
+                return None
+            obj = cloud.storage.get(key)
+            return Report.model_validate_json(obj.body) if obj is not None else None
+        path = (output / str(item["href"])).with_suffix(".json")
+        return Report.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _monthly_gas_signature(report: Report) -> str:
+    from .seasonal_overview import seasonal_month_gas_facts
+
+    gas = report.context.get("gas")
+    gas = gas if isinstance(gas, dict) else {}
+    return _digest([report.period_start.isoformat(), report.period_end.isoformat(),
+                    seasonal_month_gas_facts(gas)])
+
+
+def _enqueue_seasonal_month_dependents(
+    items: dict[str, dict[str, Any]], monthly: Report, now: datetime,
+) -> None:
+    start, end = monthly.period_start.timestamp(), monthly.period_end.timestamp()
+    _enqueue(items, SEASONAL_REFRESH, now, lambda item: (
+        item["kind"] == "seasonal" and item["start"] < end and item["end"] > start
+    ))
+
+
+def _overlaps_tariff(item: dict[str, Any], start: float, end: float) -> bool:
+    return float(item["lo"]) + 900 < end and float(item["hi"]) - 900 > start
+
+
+def _tariff_affected(item: dict[str, Any], *, start: float, end: float, seasonal: bool) -> bool:
+    return (item["kind"] == "seasonal") is seasonal and _overlaps_tariff(item, start, end)
 
 
 def publish_incremental(runtime: Runtime, output: Path, now: datetime, *,
@@ -401,9 +464,22 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 report = runtime.db.report(identifier)
                 if report is None:
                     continue
+                href = pub.archive_paths(output, report)[0].relative_to(output).as_posix()
+                prior = items.get(href)
                 changed = _remember(items, output, report, now, cloud=cloud is not None)
                 if changed and report.kind == "daily":
                     _dependents(items, report, now, db=runtime.db)
+                elif changed and report.kind == "monthly":
+                    prior_report = (
+                        _published_report(prior, output, cloud)
+                        if prior is not None and prior["entry"] is not None else None
+                    )
+                    gas_changed = (
+                        prior is None or prior["entry"] is None or prior_report is None
+                        or _monthly_gas_signature(prior_report) != _monthly_gas_signature(report)
+                    )
+                    if gas_changed:
+                        _enqueue_seasonal_month_dependents(items, report, now)
             elif scope == "render":
                 _enqueue(items, RENDER, now, lambda item: item["report_id"] == identifier)  # noqa: B023
             elif scope in {"regulation-facts", "regulation-manual"}:
@@ -429,16 +505,23 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 for circuit in bounds.get("circuit_ids") or ["*"]:
                     _regulation_change(items, {**change, "identifier": f"{identifier}/{circuit}"}, runtime.db, now)
             elif scope == "global" and identifier != "gas":
-                _enqueue(items, COST if identifier == "cost" else RENDER, now)
+                if identifier == "cost":
+                    _enqueue(items, COST, now, lambda item: item["kind"] != "seasonal")
+                    _enqueue(items, SEASONAL_REFRESH, now, lambda item: item["kind"] == "seasonal")
+                else:
+                    _enqueue(items, RENDER, now)
             elif scope == "tariff" and identifier:
                 start = datetime.fromisoformat(identifier.replace("Z", "+00:00")).timestamp()
                 following = repository.next_tariff_start(identifier)
                 end = (datetime.fromisoformat(following.replace("Z", "+00:00")).timestamp()
                        if following else float("inf"))
-                _enqueue(items, COST, now,
-                         lambda item: item["lo"] + 900 < end and item["hi"] - 900 > start)  # noqa: B023
+
+                _enqueue(items, COST, now, bind_args(_tariff_affected, start=start, end=end, seasonal=False))
+                _enqueue(items, SEASONAL_REFRESH, now,
+                         bind_args(_tariff_affected, start=start, end=end, seasonal=True))
             elif scope.startswith("tariff:"):
-                _enqueue(items, COST, now)
+                _enqueue(items, COST, now, lambda item: item["kind"] != "seasonal")
+                _enqueue(items, SEASONAL_REFRESH, now, lambda item: item["kind"] == "seasonal")
             elif scope.startswith(("owner-profile:", "series:")):
                 _enqueue(items, REGULATION, now)
             elif scope.startswith("telemetry:"):
@@ -529,7 +612,9 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 if item["dirty"] and href in previous and not previous[href]["dirty"]}
     completed: set[str] = set()
     queue = _queue(items, latest_href, batch_size)
-    service = GasService(runtime.db, runtime.config) if any(item["dirty"] & COST for item in queue) else None
+    service = GasService(runtime.db, runtime.config) if any(
+        item["kind"] != "seasonal" and item["dirty"] & COST for item in queue
+    ) else None
     tariffs = GasTariffStore(runtime.db).history() if queue else []
 
     def render(report: Report, *, is_latest: bool = False) -> str:
@@ -549,6 +634,8 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     with owner_store.gas_snapshot():
         for item in queue:
             fence()
+            if item["kind"] == "seasonal" and item["dirty"] & COST:
+                item["dirty"] = (item["dirty"] & ~COST) | RENDER | SEASONAL_REFRESH
             report = runtime.db.report(item["report_id"])
             if report is None:
                 items.pop(item["href"], None)
@@ -558,7 +645,9 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
             if report.kind == "seasonal":
                 from .seasonal_overview import ensure_seasonal_overview
 
-                report = ensure_seasonal_overview(runtime.db, report)
+                report = ensure_seasonal_overview(
+                    runtime.db, report, force=bool(item["dirty"] & SEASONAL_REFRESH),
+                )
             if item["dirty"] & SETTINGS:
                 from .settings_history import refresh_settings_history
 
@@ -570,7 +659,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                     report = refreshed
                 else:
                     raise RuntimeError("report changed during settings refresh; retry publication")
-            if service is not None and item["dirty"] & COST:
+            if service is not None and item["dirty"] & COST and item["kind"] != "seasonal":
                 refreshed = service.refresh_cost(report)
                 if service.persist_refresh(report, refreshed):
                     report = refreshed

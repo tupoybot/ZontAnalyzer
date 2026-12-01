@@ -9,7 +9,11 @@ import pytest
 from tests.ydb_support import make_database
 from zont_analyzer.adapters.ydb.application import Database
 from zont_analyzer.application.long_periods import aggregate_long_period
-from zont_analyzer.application.seasonal_overview import build_seasonal_overview
+from zont_analyzer.application.seasonal_overview import (
+    build_seasonal_overview,
+    build_seasonal_report_context,
+    ensure_seasonal_overview,
+)
 from zont_analyzer.domain import DetectedEvent, MetricValue, QualityResult, Report
 from zont_analyzer.domain.periods import Period, midnight
 
@@ -153,11 +157,13 @@ def test_seasonal_overview_uses_local_days_and_keeps_measurement_scopes_separate
         "status": "estimated", "scope": "boiler", "volume_m3": 0,
         "model_version": "fixture-version", "model": {"validation_relative_error": 0.08, "heldout_interval_count": 4},
         "coverage_pct": 100, "heating_flame_hours": 0, "lower_m3": 0, "upper_m3": 2,
+        "cost": {"status": "available", "amounts": [{"amount": "0", "currency": "RUB"}], "coverage_pct": 100},
     }
     transition.context["gas"] = {
         "status": "measured", "scope": "whole_meter", "volume_m3": 14,
         "model_version": "fixture-version", "model": {"validation_relative_error": 0.08, "heldout_interval_count": 4},
         "coverage_pct": 100, "heating_flame_hours": 3, "lower_m3": 14, "upper_m3": 14,
+        "cost": {"status": "available", "amounts": [{"amount": "27.40", "currency": "RUB"}], "coverage_pct": 100},
         "purpose_split": {"status": "estimated", "scope": "modelled_boiler", "total_modelled_m3": 5},
     }
     db = Mock(spec=Database)
@@ -192,20 +198,113 @@ def test_seasonal_overview_uses_local_days_and_keeps_measurement_scopes_separate
     assert april_row["end"] == observed_end.isoformat()
     assert april_row["gas_volume_m3"] is None
     selected = overview["gas_selected_total"]
-    assert selected == context["gas"]["aggregation"]["selected_total"]
-    assert context["gas"]["volume_m3"] is None
+    assert context["gas"]["volume_m3"] == selected["volume_m3"] == 14
+    assert context["gas"]["scope"] == "mixed"
+    assert context["gas"]["status"] == "partial"
+    assert march["gas_source"] == april_row["gas_source"] == "daily_edge"
+    db.report.assert_not_called()
     assert (selected["volume_m3"], selected["included_days"], selected["expected_days"]) == (14, 2, 26)
     accuracy = selected["accuracy"]
     assert (accuracy["measured_days"], accuracy["estimated_days"]) == (1, 1)
     assert (accuracy["lower_m3"], accuracy["upper_m3"]) == (14, 16)
     assert accuracy["model_validation"] == [{"estimated_days": 1, "relative_error_pct": 8, "heldout_interval_count": 4}]
     assert accuracy["uncertainty_pct"] is None and accuracy["mixed_scopes"]
+    assert march["gas_cost"]["amounts"] == [{"currency": "RUB", "amount": "27.4"}]
+    assert context["gas"]["cost"]["amounts"] == march["gas_cost"]["amounts"]
+    assert not context["gas"]["complete"]
     assert march["gas_accuracy"]["telemetry_coverage_pct"] == pytest.approx(100 * 47 / (25 * 24 - 1), abs=0.01)
 
     april.context["gas"] = {"status": "estimated", "scope": "boiler", "volume_m3": 2, "lower_m3": 0, "upper_m3": 1}
     partial = build_seasonal_overview(db, period)["gas_selected_total"]
     assert (partial["volume_m3"], partial["included_days"]) == (16, 3)
     assert partial["accuracy"]["lower_m3"] is None and partial["accuracy"]["upper_m3"] is None
+
+    early = aggregate_long_period(db, period)
+    db.reports = Mock()
+    assert early.period_end == period.observed_end
+    assert not ensure_seasonal_overview(db, early, force=True).context["gas"]["complete"]
+
+
+def test_seasonal_gas_uses_saved_monthly_card_values_and_refreshes_when_a_month_changes() -> None:
+    zone = "Europe/Samara"
+    starts = [midnight(date(2026, month, 1), zone) for month in (9, 10, 11, 12)]
+    period = _period(starts[0], starts[-1], timezone=zone)
+    period = period.model_copy(update={"season": "autumn"})
+
+    def cost(amount: str, currency: str) -> dict:
+        return {"status": "available", "amounts": [{"amount": amount, "currency": currency}], "coverage_pct": 100}
+
+    reports = {}
+    for start, end, volume, saved_cost in zip(
+        starts[:-1], starts[1:], (10, 0, 5), (cost("12.34", "RUB"), cost("0", "RUB"), cost("4.56", "EUR")),
+        strict=True,
+    ):
+        source = _daily(start, end, count=0, outdoor=0, ratio=0, denominator=0)
+        source = source.model_copy(update={
+            "kind": "monthly", "timezone": zone, "id": f"report:monthly:{int(start.timestamp())}:report-v2",
+        })
+        source.context["gas"] = {
+            "status": "estimated", "scope": "boiler", "volume_m3": volume, "cost": saved_cost,
+            "coverage_pct": 100, "lower_m3": 0, "upper_m3": volume * 2,
+            "purpose_split": {
+                "scope": "modelled_boiler", "status": "estimated",
+                "components": {"heating": {"volume_m3": volume, "cost": saved_cost}},
+            },
+        }
+        reports[source.id] = source
+
+    decoy = _daily(starts[0], starts[0] + timedelta(days=1), count=0, outdoor=0, ratio=0, denominator=0)
+    decoy.context["gas"] = {"status": "measured", "scope": "whole_meter", "volume_m3": 999}
+    db = Mock(spec=Database)
+    db.daily_reports.side_effect = lambda *args, **kwargs: iter([decoy])
+    db.report.side_effect = reports.get
+    context = build_seasonal_report_context(db, period)
+
+    assert [call.args[0] for call in db.report.call_args_list] == list(reports)
+    gas = context["gas"]
+    assert gas["volume_m3"] == 15
+    assert gas["cost"]["amounts"] == [{"currency": "EUR", "amount": "4.56"}, {"currency": "RUB", "amount": "12.34"}]
+    assert gas["cost"]["currency_status"] == "mixed"
+    assert gas["purpose_split"]["components"]["heating"]["volume_m3"] == 15
+    assert gas["purpose_split"]["components"]["heating"]["cost"]["amounts"] == gas["cost"]["amounts"]
+    months = context["seasonal_overview"]["months"]
+    assert [row["gas_source"] for row in months] == ["monthly_report"] * 3
+    assert [row["gas_volume_m3"] for row in months] == [10, 0, 5]
+    assert months[1]["gas_cost"]["amounts"] == [{"currency": "RUB", "amount": "0"}]
+    assert gas["observed_days"] == 91
+    assert gas["upper_m3"] == 30
+
+    # A full month with unavailable prices still contributes its gas volume.
+    first, _middle, last = reports
+    del reports[last].context["gas"]["cost"]
+    updated = build_seasonal_report_context(db, period)
+    assert updated["gas"]["volume_m3"] == 15
+    assert updated["gas"]["cost"]["status"] == "partial"
+    assert updated["gas"]["cost"]["amounts"] == [{"currency": "RUB", "amount": "12.34"}]
+
+    # Losing a complete month must not trigger a fallback to the day's 999 m³.
+    del reports[first]
+    old = decoy.model_copy(update={
+        "kind": "seasonal", "timezone": zone, "period_end": starts[-1], "ai_used": True,
+        "context": {**context, "seasonal_months": {"legacy_history": "kept"}},
+    })
+    db.reports = Mock()
+    refreshed = ensure_seasonal_overview(db, old, force=True)
+    db.reports.replace_context.assert_called_once_with(old, refreshed)
+    assert refreshed.context["gas"]["volume_m3"] == 5
+    assert refreshed.context["gas"]["status"] == "partial"
+    assert refreshed.context["gas"]["cost"]["status"] == "partial"
+    assert refreshed.context["gas"]["cost"]["amounts"] == [{"currency": "RUB", "amount": "0"}]
+    assert refreshed.context["gas"]["observed_days"] == 61
+    assert refreshed.context["gas"]["ai_stale"] and refreshed.context["gas_interpretation_stale"]
+    assert refreshed.summary == old.summary
+    assert refreshed.context["seasonal_months"] == {"legacy_history": "kept"}
+    missing = refreshed.context["seasonal_overview"]["months"][0]
+    assert (missing["gas_source"], missing["gas_volume_m3"], missing["gas_cost"]) == (
+        "missing_monthly_report", None, None,
+    )
+    assert ensure_seasonal_overview(db, refreshed, force=True) is refreshed
+    db.reports.replace_context.assert_called_once()
 
 
 @pytest.mark.ydb

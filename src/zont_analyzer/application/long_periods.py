@@ -85,8 +85,8 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
     if period.kind not in {"monthly", "seasonal"}:
         raise ValueError("Long-period aggregation supports monthly and seasonal periods")
     expected = expected_days(period)
-    gas_aggregation = DailyGasAggregation(period)
-    overview = SeasonalOverview(period) if period.kind == "seasonal" else None
+    seasonal = SeasonalOverview(period) if period.kind == "seasonal" else None
+    gas_aggregation = DailyGasAggregation(period) if seasonal is None else None
     expected_by_start = {int(start.timestamp()): (day, end) for day, start, end in expected}
     expected_seconds = sum((end - start).total_seconds() for _day, start, end in expected)
 
@@ -115,9 +115,10 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         day, expected_end = expected_day
         if report.period_end != expected_end or report.generated_at < report.period_end:
             continue
-        gas_aggregation.include(report)
-        if overview is not None:
-            overview.include(report)
+        if seasonal is not None:
+            seasonal.include(report)
+        elif gas_aggregation is not None:
+            gas_aggregation.include(report)
         seen_starts.add(start_key)
         duration = (report.period_end - report.period_start).total_seconds()
         included_seconds += duration
@@ -315,11 +316,8 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         }
         for name, values in sorted(daily_statistics.items())
     }
-    gas, gas_savings = gas_aggregation.contexts()
     context: dict[str, Any] = {
         "period": period.model_dump(mode="json"),
-        "gas": gas,
-        "gas_savings": gas_savings,
         "long_period_aggregation": {
             "algorithm_version": ALGORITHM_VERSION,
             "source": "completed canonical daily reports; no raw telemetry or daily AI text",
@@ -374,9 +372,10 @@ def aggregate_long_period(db: Database, period: Period) -> Report:
         },
         **({"sensors": latest_context["sensors"]} if "sensors" in latest_context else {}),
     }
-    if overview is not None:
-        context["seasonal_overview"] = overview.build(gas)
-        gas["aggregation"]["selected_total"] = context["seasonal_overview"]["gas_selected_total"]
+    if seasonal is not None:
+        context.update(seasonal.build(db))
+    elif gas_aggregation is not None:
+        context["gas"], context["gas_savings"] = gas_aggregation.contexts()
     summary = (
         f"Длинный период собран из {len(included_dates)} из {len(expected_dates)} завершённых "
         f"суточных отчётов; отсутствует {len(missing_dates)}. Показаны наблюдаемые факты; "
