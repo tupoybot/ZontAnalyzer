@@ -2,18 +2,17 @@
 
 `#for-human`
 
-Обновлено 30 ноября 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
+Обновлено 1 декабря 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
 [План](./implementation_plan.md) · [Карта документов](./README.md).
 
 ## Рабочая версия
 
-В облаке работает коммит `4e6ffd072451c3f3bc8add8876e5c98e92655b28`,
-образ `sha256:3211c17765bc6e97bacc7ace63dacbe8afd3ec22dd96270fd2b929b3781766a6`.
-Terraform обновил образ приложения. Проверены активная ревизия, готовность,
-авторизация и приём событий от обоих контейнеров в Monium.
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46363133665) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46364832108) ·
-[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46365236439).
+В облаке работает коммит `ecebd93a9455b7f1f354e94cf125f9acdd3cb615`,
+образ `sha256:c796cb8f3727f7a251bdf12edc56efac7172827ebcd888b0ab4355a51f0cb220`.
+Проверены версия работающего приложения, готовность, авторизация и доступность архива.
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46573725970) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46575541749) ·
+[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46575979603).
 
 ## Что изменилось в отчётах
 
@@ -38,6 +37,15 @@ Terraform обновил образ приложения. Проверены а�
 показываются отдельно. [Правила расчёта и приёмки](https://github.com/tupoybot/ZontAnalyzer/issues/124).
 
 ## Что ожидает приёмки
+
+- [#130](https://github.com/tupoybot/ZontAnalyzer/issues/130). Месячный расчёт
+  находит показания модуляции внутри каждого интервала горения и следующий
+  переход к отоплению по упорядоченным отметкам времени. На архивном месяце
+  показатели совпали с прежним расчётом. Планировщик сформировал полный
+  месячный отчёт с одной ИИ-оценкой примерно за четыре с половиной минуты.
+  Проверены ИИ-оценки в опубликованных дневных, недельном и месячном отчётах,
+  их соответствие журналу вызовов и границы периодов. Прошли 1 723 теста.
+  [PR #131](https://github.com/tupoybot/ZontAnalyzer/pull/131).
 
 - [#128](https://github.com/tupoybot/ZontAnalyzer/issues/128). Сезонный расчёт
   обновляется по закрытым месяцам. При вызове OpenAI через Xray служебный
