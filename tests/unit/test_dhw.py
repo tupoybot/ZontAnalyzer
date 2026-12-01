@@ -7,7 +7,9 @@ import pytest
 from zont_analyzer.analytics.dhw import (
     BoilerPurpose,
     HeatingDemand,
+    _first_return,
     analyze_dhw_interactions,
+    classify_boiler_states,
     classify_heating_demand,
     classify_opentherm_state,
 )
@@ -17,6 +19,33 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 
 def _at(minutes: int) -> datetime:
     return START + timedelta(minutes=minutes)
+
+
+@pytest.mark.parametrize(
+    ("episode_end", "window_end", "worktime", "expected"),
+    [
+        (10, 20, [10, 20], (_at(10), "ch", True)),
+        (11, 20, [10, 20, 21], (_at(20), "worktime", True)),
+        (11, 19, [10, 20], (None, None, False)),
+        (0, 5, [5], (_at(5), "worktime", False)),
+    ],
+)
+def test_heating_return_uses_inclusive_window_and_stable_timestamp_ties(
+    episode_end: int,
+    window_end: int,
+    worktime: list[int],
+    expected: tuple[datetime | None, str | None, bool],
+) -> None:
+    states = classify_boiler_states(
+        [(_at(10), ["ch"]), (_at(10), ["ch", "fl"]), (_at(20), ["fl"]), (_at(20), [])],
+    )
+    assert _first_return(
+        episode_end=_at(episode_end),
+        states=states,
+        heating_states=[state for state in states if state.purpose == BoilerPurpose.HEATING],
+        positive_worktime=[_at(timestamp) for timestamp in worktime],
+        window_end=_at(window_end),
+    ) == expected
 
 
 def _base_analysis(**overrides: object):
