@@ -7,12 +7,12 @@
 
 ## Рабочая версия
 
-В облаке работает коммит `ecebd93a9455b7f1f354e94cf125f9acdd3cb615`,
-образ `sha256:c796cb8f3727f7a251bdf12edc56efac7172827ebcd888b0ab4355a51f0cb220`.
+В облаке работает коммит `b8a96a7e9d1d0159fbb466b227f3580124a45e23`,
+образ `sha256:2a4417cecdf86892a0dfc9a38756d86c76170d9bd065be3e410f62c5ce000516`.
 Проверены версия работающего приложения, готовность, авторизация и доступность архива.
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46573725970) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46575541749) ·
-[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46575979603).
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46578211070) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46580033445) ·
+[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46580483278).
 
 ## Что изменилось в отчётах
 
@@ -37,6 +37,8 @@
 показываются отдельно. [Правила расчёта и приёмки](https://github.com/tupoybot/ZontAnalyzer/issues/124).
 
 ## Что ожидает приёмки
+
+- [#132](https://github.com/tupoybot/ZontAnalyzer/issues/132). Плотные ряды телеметрии читаются по первичному ключу страницами. В попарной проверке на рабочей YDB оба способа вернули одинаковые строки. Расход большого чтения снизился с 9 799 до 513 единиц запросов, второго — с 771 до 385. Малые диапазоны сохранили прежний расход. Второй пример повторён на выложенном образе. Прошли 1 726 тестов. [PR #133](https://github.com/tupoybot/ZontAnalyzer/pull/133).
 
 - [#130](https://github.com/tupoybot/ZontAnalyzer/issues/130). Месячный расчёт
   находит показания модуляции внутри каждого интервала горения и следующий
