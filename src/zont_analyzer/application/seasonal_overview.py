@@ -449,7 +449,7 @@ class SeasonalOverview:
                     saved = _mapping(report.context.get("gas"))
                     report_savings = _mapping(report.context.get("gas_savings"))
                     if report_savings:
-                        savings = {**report_savings, "source_report_id": report.id}
+                        savings = {"source_report_id": report.id, **report_savings}
                 gas = _monthly_gas_summary(saved, len(days))
                 # Legacy monthly facts delimit burner hours, without a count
                 # of valid days for heating specifically.
