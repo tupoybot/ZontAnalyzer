@@ -88,12 +88,16 @@ def _facts_digest(report: Report, *, include_ai_provenance: bool) -> str:
             value = context.get(key)
             if isinstance(value, dict):
                 value.pop(field, None)
-    for key in ("input_revision", "calculation_version", "pilot_ai_reuse", "ai_interpretation_reuse",
+    # Archived charts may be rebuilt without changing the monthly facts supplied to the model.
+    for key in ("seasonal_overview", "input_revision", "calculation_version",
+                "pilot_ai_reuse", "ai_interpretation_reuse",
                 "ai_facts_fingerprint", "gas_interpretation_stale", "timezone_provenance",
                 "control_settings_interpretation_stale", "regulation_interpretation_stale"):
         context.pop(key, None)
     gas = context.get("gas")
     if isinstance(gas, dict):
+        if report.kind == "seasonal" and isinstance(gas.get("aggregation"), dict):
+            gas["aggregation"].pop("selected_total", None)
         if not include_ai_provenance:
             gas.pop("timezone_provenance", None)
         for key in ("ai_stale", "updated", "previous_model_version"):

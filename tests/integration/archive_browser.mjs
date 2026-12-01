@@ -569,6 +569,28 @@ try {
   for (const width of [390, 1280]) {
     await page.setViewportSize({width, height:900});
     const comparison = page.locator('.season-comparisons');
+    const summary = page.locator('.season-summary');
+    assert.equal(await summary.isVisible(), true);
+    assert.equal(await summary.innerText(), 'Синтетический вывод ИИ за сезон. Осень стала теплее, но смена источника '
+      + 'ограничивает сравнение средней температуры дома.');
+    assert.equal(await page.getByRole('heading', {name:'Анализ ИИ за сезон'}).isVisible(), true);
+    assert.match(await page.locator('.season-coverage').innerText(), /5 из 61 дней/);
+    const climate = page.locator('.season-temperature [data-chart="climate"]');
+    assert.equal(await climate.getByRole('img').isVisible(), true);
+    assert.equal(await climate.locator('circle[data-role="control_temperature"]').count(), 4);
+    assert.equal(await climate.locator('path[data-role="control_temperature"]').count(), 3,
+      'missing day and new sensor create separate chart paths');
+    assert.equal(await climate.locator('circle[data-role="target_temperature"]').count(), 1,
+      'an isolated observed day is visible');
+    const months = page.locator('.season-months');
+    assert.equal(await months.getByRole('rowheader', {name:'Сентябрь 2026'}).isVisible(), true);
+    assert.match(await months.innerText(), /Менялся источник/);
+    assert.match(await months.innerText(), /22,90 м³ · 233,01 руб\./);
+    const seasonGas = page.locator('.overview .kpi-gas-strip');
+    assert.deepEqual(await seasonGas.locator('.gas-kpi-total strong .gas-kpi-value').allInnerTexts(),
+      ['22,90 м³', '· 233,01 руб.']);
+    assert.equal(await seasonGas.locator('.gas-distribution-bar > span').count(), 3);
+    assert.equal(await page.locator('.gas-period-card').evaluate(node => node.open), false);
     assert.equal(await comparison.getByText('Прошлая осень', {exact:true}).isVisible(), true);
     assert.equal(await comparison.getByText('22.3', {exact:true}).isVisible(), true);
     assert.match(await comparison.textContent(), /Различается погода/);

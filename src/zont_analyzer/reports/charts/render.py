@@ -4,7 +4,7 @@ import html
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -71,10 +71,13 @@ def render_charts(
     packet: Any = chart_data if chart_data is not None else report.context.get("chart_series")
     timezone = _timezone(packet, report.timezone)
     series, bands = _parse_packet(packet)
+    daily = isinstance(packet, Mapping) and packet.get("resolution") == "daily"
     period = (report.period_start, report.period_end)
     wanted = set(panel_ids) if panel_ids is not None else {item[0] for item in _PANELS}
     panels = "".join(
-        _render_panel(panel_id, title, roles, series, bands, timezone, period)
+        _render_panel(
+            panel_id, "Суточные средние" if daily else title, roles, series, bands, timezone, period, daily=daily,
+        )
         for panel_id, title, roles in _PANELS
         if panel_id in wanted
     )
@@ -149,8 +152,10 @@ def _render_panel(
     panel_id: str, title: str, roles: tuple[str, ...], all_series: Mapping[str, _Series],
     bands: list[tuple[datetime, datetime, str, str]], timezone: ZoneInfo,
     period: tuple[datetime, datetime],
+    *, daily: bool = False,
 ) -> str:
-    selected = [all_series[role] for role in roles if role in all_series and len(all_series[role].points) >= 2]
+    minimum = 1 if daily else 2
+    selected = [all_series[role] for role in roles if role in all_series and len(all_series[role].points) >= minimum]
     missing = [_FALLBACK_LABELS[role] for role in roles if role not in {item.role for item in selected}]
     if not selected:
         return (
@@ -177,11 +182,12 @@ def _render_panel(
         return (high - value) / (high - low) * plot_height
 
     description = html.escape(", ".join(item.label for item in selected))
+    description_label = "Средние значения по дням" if daily else "Временные наблюдения"
     svg_parts = [
         f'<svg class="chart-svg" viewBox="0 0 {width} {height}" preserveAspectRatio="none" role="img" '
         f'aria-labelledby="{panel_id}-title {panel_id}-desc">',
         f'<title id="{panel_id}-title">{html.escape(title)}</title>',
-        f'<desc id="{panel_id}-desc">Временные наблюдения: {description}.</desc>',
+        f'<desc id="{panel_id}-desc">{description_label}: {description}.</desc>',
         f'<rect x="{inset}" y="0" width="{plot_width:.2f}" height="{plot_height:.2f}" '
         'fill="#fbfcfe" stroke="#d9e1ea"/>',
     ]
@@ -215,15 +221,28 @@ def _render_panel(
                 f'<path data-role="{html.escape(item.role, quote=True)}" d="{path}" fill="none" '
                 f'stroke="{role_style.color}"{dash} stroke-width="2.25" vector-effect="non-scaling-stroke"/>'
             )
+        if daily:
+            for point in item.points:
+                day = point.at.astimezone(timezone).strftime("%d.%m.%Y")
+                number = f"{point.value:.1f}".replace(".", ",")
+                svg_parts.append(
+                    f'<circle data-role="{html.escape(item.role, quote=True)}" class="chart-daily-point" '
+                    f'cx="{scale_x(point.at):.2f}" cy="{scale_y(point.value):.2f}" r="2" '
+                    f'fill="{role_style.color}"><title>{day} · {html.escape(item.label)} · '
+                    f'{number} {html.escape(item.unit)}</title></circle>'
+                )
         gap_counts[item.role] = gap_count
     x_labels: list[str] = []
     for fraction in (0, 0.25, 0.5, 0.75, 1):
         at = left + (right - left) * fraction
+        if daily and fraction == 1:
+            at -= timedelta(microseconds=1)  # The period's right endpoint is exclusive.
         tick_class = ("chart-first-tick" if fraction == 0 else "chart-last-tick" if fraction == 1
                       else "chart-minor-tick" if fraction in (0.25, 0.75) else "")
+        label = at.astimezone(timezone).strftime("%d.%m") if daily else _axis_time(at, timezone, right - left)
         x_labels.append(
             f'<span class="{tick_class}" style="left:{fraction * 100:g}%">'
-            f'{html.escape(_axis_time(at, timezone, right - left))}</span>'
+            f'{html.escape(label)}</span>'
         )
     svg_parts.append("</svg>")
     legend = "".join(

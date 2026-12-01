@@ -32,6 +32,15 @@ def _report() -> Report:
     return report
 
 
+def test_seasonal_chart_backfill_preserves_ai_but_monthly_facts_change_its_fingerprint() -> None:
+    report = _report().model_copy(update={"kind": "seasonal"})
+    before = report_facts_fingerprint(report)
+    report.context["seasonal_overview"] = {"days": [{"day": "2026-01-01", "room_c": 20}]}
+    assert report_facts_fingerprint(report) == before
+    report.context["seasonal_months"] = {"months": [{"month": "2026-01", "room_c": 20}]}
+    assert report_facts_fingerprint(report) != before
+
+
 @pytest.mark.parametrize("component", ["regulation", "settings"])
 def test_original_evidence_recovery_clears_stale_flag_without_replacing_ai(monkeypatch, component: str) -> None:
     original = _report()

@@ -625,11 +625,23 @@ def analysis_packet(
 ) -> dict[str, Any]:
     """Build a deterministic, bounded input without cutting JSON text in-place."""
 
-    canonical_context = _json_value(context or {})
+    # The chart's daily series duplicates the underlying facts. Seasonal AI uses the bounded monthly summary.
+    canonical_context = _json_value({
+        key: value for key, value in (context or {}).items() if key != "seasonal_overview"
+    })
     if isinstance(canonical_context, dict):
         for gas_key in ("gas", "gas_savings"):
             if isinstance(canonical_context.get(gas_key), dict):
                 canonical_context[gas_key] = _compact_gas(canonical_context[gas_key], gas_key)
+        season = canonical_context.get("seasonal_months")
+        if isinstance(season, dict):
+            # Tariff slices can fill the packet before all monthly volume and cost pairs fit.
+            months = season.get("months")
+            for row in [season.get("gas_total"), *(months if isinstance(months, list) else [])]:
+                if isinstance(row, dict):
+                    for cost_key in ("cost", "gas_cost"):
+                        if isinstance(row.get(cost_key), dict):
+                            row[cost_key].pop("slices", None)
     temporal_evidence = canonical_context.pop("temporal_evidence", None)
     canonical_metrics = [_json_value(metric.model_dump(mode="json")) for metric in metrics]
     canonical_events = [_json_value(event.model_dump(mode="json")) for event in events]
@@ -680,6 +692,19 @@ def analysis_packet(
             },
         },
     }
+    if "seasonal_months" in canonical_context:
+        packet["provenance"]["seasonal_months"] = {
+            "epistemic_level": "derived",
+            "note": (
+                "Use month-by-month temperatures, heating hours and gas to explain the season. For whole months, "
+                "gas_total.volume_m3 and gas_total.cost sum the volumes and currency amounts of the saved monthly "
+                "reports. Read each month's gas_volume_m3 and gas_cost together. These six inputs in a "
+                "three-month season are the basis for both displayed totals. Use the supplied totals and original "
+                "prices. A clipped month covers only "
+                "its included dates. Account for missing volumes or prices separately. Bounds describe model "
+                "sensitivity; model validation errors refer to withheld meter intervals."
+            ),
+        }
     evidence = _json_value(temporal_evidence) if temporal_evidence is not None else {}
     if isinstance(evidence, dict):
         evidence_target = packet["control_context"]["temporal_evidence"]
@@ -751,8 +776,9 @@ def analysis_packet(
     }
     important_context.update({"counterfactual_question", "heating_analysis", "control_settings", "event_totals",
                               "control_settings_history", "regulation_facts", "regulation_comparisons",
-                              "gas", "gas_savings"})
+                              "gas", "gas_savings", "seasonal_months"})
     context_priority = (
+        ("seasonal_months", 14 * 1024),
         ("event_totals", 2 * 1024),
         ("counterfactual_question", 3 * 1024),
         ("regulation_comparisons", 12 * 1024),
