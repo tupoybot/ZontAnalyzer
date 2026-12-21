@@ -44,6 +44,16 @@ try {
   await page.locator("[data-archive-navigation]").waitFor();
   assert.equal(await page.locator('[data-archive-action="latest"][href]').count(), 0);
 
+  const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const light = await background();
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.notEqual(await background(), light);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+  await page.emulateMedia({ media: "print" });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "light");
+  await page.emulateMedia({ media: "screen", colorScheme: "light" });
+  assert.equal(await background(), light);
+
   assert.equal(await page.locator(".archive-picker").getAttribute("open"), null);
   assert.equal(await page.locator("#system-profile").getAttribute("open"), null);
   assert.equal(await page.locator(".feedback-note").first().isVisible(), false);
