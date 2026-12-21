@@ -2,17 +2,16 @@
 
 `#for-human`
 
-Обновлено 1 декабря 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
+Обновлено 21 декабря 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
 [План](./implementation_plan.md) · [Карта документов](./README.md).
 
 ## Рабочая версия
 
-В облаке работает коммит `84fbcc3f8aed420363c034fb12e65479fb081874`,
-образ `sha256:8f117eb960930a0003a956fdee5e6f6d59b9a7a300c13edf1821baa969bbaa50`.
-Проверены версия работающего приложения, готовность, авторизация и доступность архива.
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46587573698) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46589393490) ·
-[План без изменений после выкладки](https://github.com/tupoybot/ZontAnalyzer/actions/runs/46609970336).
+В облаке работает коммит `7f884a15547e7dae54308f4a1d077f5024caed30`,
+образ `sha256:bccce6fb42d4273d918bfa387a73592ea2ee54280cdba9515057d74c6b60b374`.
+Оболочка сайта обновлена до `9da4133`. Проверены активная версия, готовность и авторизация.
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/50743170417) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/50745112825).
 
 ## Что изменилось в отчётах
 
@@ -40,6 +39,12 @@
 
 ## Что ожидает приёмки
 
+- [#137](https://github.com/tupoybot/ZontAnalyzer/issues/137). Новые отчёты следуют
+  системной теме без перезагрузки. Печать остаётся светлой. Из ранее опубликованных
+  обновлено только оформление дневного отчёта за 20 декабря на главной и в архиве.
+  Проверены обе темы при ширине 390 и 1440 пикселей. Прошли 1 744 теста.
+  После приёмки обновить дневные и недельные отчёты за декабрь 2026 года.
+  [PR](https://github.com/tupoybot/ZontAnalyzer/pull/138).
 - [#134](https://github.com/tupoybot/ZontAnalyzer/issues/134). На сезонной странице проверены
   три температурных ряда, помесячная сводка, расход газа, стоимость и обновлённый
   ИИ-анализ. Для ранее сохранённого сезона график восстанавливается из дневных
