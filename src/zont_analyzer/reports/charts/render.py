@@ -189,13 +189,13 @@ def _render_panel(
         f'<title id="{panel_id}-title">{html.escape(title)}</title>',
         f'<desc id="{panel_id}-desc">{description_label}: {description}.</desc>',
         f'<rect x="{inset}" y="0" width="{plot_width:.2f}" height="{plot_height:.2f}" '
-        'fill="#fbfcfe" stroke="#d9e1ea"/>',
+        'fill="var(--plot, #fbfcfe)" stroke="var(--border)"/>',
     ]
     y_labels: list[str] = []
     for fraction in (0, 0.5, 1):
         y = fraction * plot_height
         value = high - fraction * (high - low)
-        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="#e6ebf0"/>')
+        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="var(--grid, #e6ebf0)"/>')
         label = f"{value:.1f}".replace(".", ",")
         y_labels.append(f'<span style="top:{fraction * 100:g}%">{label}</span>')
     visible_bands: list[tuple[str, str]] = []

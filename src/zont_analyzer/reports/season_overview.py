@@ -14,15 +14,17 @@ from . import presentation as ui
 from .charts import render_charts
 
 SEASON_STYLE = """
-.season-temperature,.season-months{min-width:0;padding:16px;background:#fff;border:1px solid #dfe7ef;border-radius:12px}
+.season-temperature,.season-months{min-width:0;padding:16px;background:var(--surface);
+border:1px solid var(--border);border-radius:12px}
 .season-temperature h2,.season-months h2{margin-top:0}
 .season-temperature .report-charts{margin-block:12px}
 .season-summary{white-space:pre-line;overflow-wrap:anywhere}
 .season-table-scroll{max-width:100%;overflow-x:auto}
 .season-table{width:100%;min-width:39rem;border-collapse:collapse}
-.season-table th,.season-table td{text-align:left;padding:.6rem;border-bottom:1px solid #dfe7ef;vertical-align:top}
-.season-table caption{text-align:left;padding-bottom:.5rem;color:#536075}
-.season-table small{display:block;color:#536075}
+.season-table th,.season-table td{text-align:left;padding:.6rem;border-bottom:1px solid var(--border);
+vertical-align:top}
+.season-table caption{text-align:left;padding-bottom:.5rem;color:var(--secondary)}
+.season-table small{display:block;color:var(--secondary)}
 .season-day-table{margin-top:.8rem}
 .season-day-table .season-table{min-width:0}
 """

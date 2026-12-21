@@ -14,6 +14,13 @@
     .site-loading-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
     @keyframes site-spin{to{transform:rotate(360deg)}}
     @media(prefers-reduced-motion:reduce){.site-loading-spinner{animation:none;border-top-color:#315b7d}}
+    @media screen and (prefers-color-scheme:dark){
+      :root{color-scheme:dark;--elevated:#212e2a}
+      body{color:#e4ede9;background:#111816}
+      [role=status],[role=alert]{background:#192320}
+      .site-loading-spinner{border-color:#425850;border-top-color:#70d9ba}
+      a{color:#70d9ba}
+    }
     button{font:inherit;cursor:pointer}
   </style>
 </head>
@@ -219,7 +226,7 @@
     const account = () => {
       const nav = document.createElement("nav");
       nav.setAttribute("aria-label", "Учётная запись");
-      nav.style.cssText = "text-align:right;padding:.5rem 1rem;background:#f2f5f8";
+      nav.style.cssText = "text-align:right;padding:.5rem 1rem;background:var(--elevated, #f2f5f8)";
       const button = document.createElement("button");
       button.id = "site-logout";
       button.textContent = "Выйти";
