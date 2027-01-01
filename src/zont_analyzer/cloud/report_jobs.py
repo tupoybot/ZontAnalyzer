@@ -6,6 +6,7 @@ import calendar
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -33,6 +34,7 @@ from zont_analyzer.adapters.openai.provider import (
 )
 from zont_analyzer.adapters.ydb.jobs import JobLease, JobLeaseRepository
 from zont_analyzer.adapters.zont_readonly import ZontReadOnlyClient
+from zont_analyzer.application.analysis import AI_UNAVAILABLE_NOTE
 from zont_analyzer.application.collection import CollectionService
 from zont_analyzer.cloud.egress import ReportTransport
 from zont_analyzer.cloud.heavy_work import HeavyWorkLease
@@ -44,6 +46,7 @@ from zont_analyzer.runtime import Runtime, build_runtime
 
 MIN_AI_SECONDS = OPENAI_REQUEST_TIMEOUT_SECONDS + AI_POST_REQUEST_RESERVE_SECONDS
 MIN_COLLECTION_SECONDS = 20
+logger = logging.getLogger(__name__)
 
 
 def _text(value: Any) -> str:
@@ -379,10 +382,12 @@ class ReportJobRunner:
                     "collection": result}
         from zont_analyzer.application.ai_settings import AISettingsStore
 
+        ai_unavailable = checkpoint.get("ai_unavailable") is True
+        try_ai = request.use_ai and not ai_unavailable
         ai_enabled = AISettingsStore(self.runtime.db, self.runtime.config).effective_config().openai.enabled
         if phase == "ai_prepare":
             fingerprint, _revision = self._input_state(request)
-            if (not request.use_ai or not ai_enabled
+            if (not try_ai or not ai_enabled
                     or checkpoint.get("input_fingerprint") != fingerprint):
                 self._save_checkpoint(lease, {"phase": "analyze"})
                 return {"status": "pending", "phase": "analyze", "job_key": period.job_key,
@@ -397,7 +402,7 @@ class ReportJobRunner:
                     or packet_period.get("start") != period.start.isoformat()
                     or packet_period.get("end") != period.end.isoformat()):
                 raise ValueError("invalid prepared AI packet")
-        if deadline - self.monotonic() < (MIN_AI_SECONDS if request.use_ai and ai_enabled else MIN_COLLECTION_SECONDS):
+        if deadline - self.monotonic() < (MIN_AI_SECONDS if try_ai and ai_enabled else MIN_COLLECTION_SECONDS):
             return {"status": "pending", "phase": "analyze", "job_key": period.job_key}
         fingerprint, source_revision = self._input_state(request)
         if phase == "ai_prepare" and checkpoint.get("input_fingerprint") != fingerprint:
@@ -405,14 +410,17 @@ class ReportJobRunner:
             return {"status": "pending", "phase": "analyze", "job_key": period.job_key,
                     "reason": "inputs_changed"}
         if phase != "ai_prepare":
-            self._save_checkpoint(lease, {"phase": "analyze", "input_fingerprint": fingerprint,
-                                          "source_revision": source_revision})
+            self._save_checkpoint(lease, {
+                "phase": "analyze", "input_fingerprint": fingerprint, "source_revision": source_revision,
+                **({"ai_unavailable": True} if ai_unavailable else {}),
+            })
         with contextlib.ExitStack() as stack:
             stack.enter_context(span("zont_analysis"))
-            service = self.runtime.analysis(no_ai=not request.use_ai,
+            service = self.runtime.analysis(no_ai=not try_ai,
                                             job_fence=(lease.job_key, lease.owner, lease.attempt))
             service.report_write_fence = self._write_fence
-            if request.use_ai and service.config.openai.enabled:
+            service.allow_unresolved_ai = isinstance(request, ScheduledRequest)
+            if try_ai and service.config.openai.enabled:
                 if not isinstance(service.analyst, OpenAIAnalyst):
                     raise RuntimeError("OpenAI is enabled but no API key is configured")
                 if os.environ.get("CLOUD_OPENAI_ACCESS_CONFIRMED") != "true":
@@ -438,7 +446,15 @@ class ReportJobRunner:
                 # normal save fence still guard the final report.
                 # Populate the existing exact-request cache in its own invocation.
                 # The next facts pass can reuse it even with little AI time left.
-                service.analyst.analyze(packet)
+                try:
+                    service.analyst.analyze(packet)
+                except RuntimeError as exc:
+                    if isinstance(exc, AIRequestDeferred) or not isinstance(request, ScheduledRequest):
+                        raise
+                    logger.warning("Prepared OpenAI analysis unavailable: %s", type(exc).__name__)
+                    self._save_checkpoint(lease, {"phase": "analyze", "ai_unavailable": True})
+                    return {"status": "pending", "phase": "analyze", "job_key": period.job_key,
+                            "reason": "ai_unavailable"}
                 self._save_checkpoint(lease, {"phase": "analyze"})
                 return {"status": "pending", "phase": "analyze", "job_key": period.job_key,
                         "reason": "ai_prepared"}
@@ -449,7 +465,7 @@ class ReportJobRunner:
 
                 previous = self.runtime.db.report(service.report_id_for(period.kind, period.start))
                 # A retry after a committed save must never buy the same period again.
-                use_ai = request.use_ai and (previous is None or (
+                use_ai = try_ai and (previous is None or (
                     period.kind == "seasonal" and previous.period_end < period.end
                 ))
                 report = service.analyze_period(request.period, use_ai=use_ai, persist=False)
@@ -457,6 +473,8 @@ class ReportJobRunner:
                         and previous.context.get("recommendation_policy")
                         == report.context.get("recommendation_policy")):
                     report = reuse_ai_interpretation(previous, report)
+                if ai_unavailable and not report.ai_used:
+                    report.summary = f"{report.summary} {AI_UNAVAILABLE_NOTE}"
                 if period.kind != "daily":
                     report.context["schedule_signature"] = schedule_signature(service, request.period)
                 daily_signature = seasonal_daily_signature(service, request.period)

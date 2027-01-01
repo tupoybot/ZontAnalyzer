@@ -314,7 +314,9 @@ def test_provider_deadline_deferral_stays_pending_without_losing_report_job(
     assert runner.jobs.get(runner.period(ReportRequest.model_validate(payload)).job_key).state != "done"
 
 
-def _slow_ai_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scheduled: bool = False):
+def _slow_ai_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scheduled: bool = False, prepare_seconds: float = 443,
+):
     from pydantic import SecretStr
 
     db, runner, _client = _runner(tmp_path)
@@ -339,7 +341,7 @@ def _slow_ai_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scheduled: 
 
     def slow_finish(self, *args, **kwargs):
         if kwargs["include_comparisons"]:
-            clock[0] += 443
+            clock[0] += prepare_seconds
             preparations.append(kwargs)
         return finish(self, *args, **kwargs)
 
@@ -464,6 +466,38 @@ def test_ai_handoff_unresolved_dispatch_requires_reconciliation_without_retry(
     clock[0] = 0
     assert runner.run(payload)["status"] == "reconciliation_required"
     assert parse.call_count == 1
+
+
+@pytest.mark.ydb
+@pytest.mark.parametrize("handoff", [False, True])
+def test_scheduled_report_completes_without_ai_after_unknown_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handoff: bool,
+) -> None:
+    db, runner, payload, clock, parse, _preparations, _packets = _slow_ai_job(
+        tmp_path, monkeypatch, scheduled=True, prepare_seconds=443 if handoff else 0,
+    )
+    parse.side_effect = TimeoutError("fixture unknown response")
+    if handoff:
+        assert runner.run(payload)["reason"] == "insufficient_time"
+        clock[0] = 0
+        fallback = runner.run(payload)
+        assert fallback["reason"] == "ai_unavailable"
+        assert json.loads(db.jobs.get(fallback["job_key"]).checkpoint) == {
+            "phase": "analyze", "ai_unavailable": True,
+        }
+        clock[0] = 0
+
+    result = runner.run(payload)
+    assert result["status"] == "done" and result["ai_used"] is False
+    report = db.report(result["report_id"])
+    assert report is not None and not report.ai_used
+    assert "AI-интерпретация недоступна" in report.summary
+    assert db.jobs.get(result["job_key"]).state == "done"
+    clock[0] = 0
+    assert runner.run(payload)["reused"]
+    assert parse.call_count == 1
+    calls = db.storage.execute("SELECT job_key,state FROM llm_calls;")[0].rows
+    assert [(row.job_key, row.state) for row in calls] == [(report.id, "unknown")]
 
 
 @pytest.mark.ydb
