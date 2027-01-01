@@ -298,3 +298,20 @@ def test_outdoor_mean_uses_period_metric_and_keeps_zero_tick(mean, y, label) -> 
     assert rendered.count(">0,0</span>") == 1
     room_only = {"series": {"control_temperature": {"points": points}}}
     assert "outdoor_mean_temperature_c" not in render_charts(report, room_only)
+
+
+def test_room_legend_uses_measured_mean_not_setpoint_or_sample_average() -> None:
+    report = _report()
+    report.metrics.append(MetricValue(id="room", name="mean_temperature_c", value=21.64, unit="°C"))
+    series = {"target_temperature": {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": 23},
+        {"timestamp": "2026-09-05T01:00:00Z", "value": 23},
+    ]}}
+    assert "Помещение · средняя" not in render_charts(report, {"series": series})
+    series["control_temperature"] = {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": 20},
+        {"timestamp": "2026-09-05T01:00:00Z", "value": 22},
+    ]}
+    rendered = render_charts(report, {"series": series})
+    assert rendered.count("Помещение · средняя 21,6 °C</li>") == 1
+    assert 'data-role="target_temperature"' in rendered

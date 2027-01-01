@@ -73,13 +73,15 @@ def render_charts(
     series, bands = _parse_packet(packet)
     daily = isinstance(packet, Mapping) and packet.get("resolution") == "daily"
     period = (report.period_start, report.period_end)
+    room_mean = next((metric.value for metric in report.metrics
+                      if metric.name == "mean_temperature_c" and math.isfinite(metric.value)), None)
     outdoor_mean = next((metric.value for metric in report.metrics
                          if metric.name == "outdoor_mean_temperature_c" and math.isfinite(metric.value)), None)
     wanted = set(panel_ids) if panel_ids is not None else {item[0] for item in _PANELS}
     panels = "".join(
         _render_panel(
             panel_id, "Суточные средние" if daily else title, roles, series, bands, timezone, period, daily=daily,
-            outdoor_mean=outdoor_mean,
+            outdoor_mean=outdoor_mean, room_mean=room_mean,
         )
         for panel_id, title, roles in _PANELS
         if panel_id in wanted
@@ -155,7 +157,7 @@ def _render_panel(
     panel_id: str, title: str, roles: tuple[str, ...], all_series: Mapping[str, _Series],
     bands: list[tuple[datetime, datetime, str, str]], timezone: ZoneInfo,
     period: tuple[datetime, datetime],
-    *, daily: bool = False, outdoor_mean: float | None = None,
+    *, daily: bool = False, outdoor_mean: float | None = None, room_mean: float | None = None,
 ) -> str:
     minimum = 1 if daily else 2
     selected = [all_series[role] for role in roles if role in all_series and len(all_series[role].points) >= minimum]
@@ -276,6 +278,13 @@ def _render_panel(
         + '" aria-hidden="true"></span>' + html.escape(item.label) + "</li>"
         for item in selected
     )
+    if room_mean is not None and any(item.role == "control_temperature" for item in selected):
+        number = f"{room_mean:.1f}".replace(".", ",")
+        color = style_for("control_temperature").color
+        mean_legend += (
+            f'<li><span aria-hidden="true" style="background:{color}"></span>'
+            f"Помещение · средняя {number} °C</li>"
+        )
     unavailable = f'<p class="chart-note">Нет ряда: {html.escape(", ".join(missing))}.</p>' if missing else ""
     state_legend = _state_legend(visible_bands)
     return (
