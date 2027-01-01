@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tests.ydb_support import make_database
-from zont_analyzer.domain import QualityResult, Report
+from zont_analyzer.domain import MetricValue, QualityResult, Report
 from zont_analyzer.reports import chart_data
 from zont_analyzer.reports.charts import render_charts
 
@@ -56,7 +56,8 @@ def test_charts_render_real_series_split_gaps_and_explicit_state_bands() -> None
 
     assert rendered.count('<svg class="chart-svg"') == 2
     assert 'data-chart="climate"' in rendered and 'data-chart="thermal"' in rendered
-    assert "Гостиная" in rendered and "разрывы: 1" in rendered
+    assert "Гостиная</li>" in rendered and "разрывы" not in rendered
+    assert rendered.count('<path data-role="control_temperature"') == 2
     assert "<title>ГВС: dhw</title>" in rendered
     assert 'class="chart-state-legend"' in rendered
     assert "Пламя ГВС: ГВС" in rendered
@@ -66,6 +67,32 @@ def test_charts_render_real_series_split_gaps_and_explicit_state_bands() -> None
     assert 'aria-labelledby="climate-title climate-desc"' in rendered
     assert 'class="chart-unit">°C</div>' in rendered
     assert ">04:00</span>" in rendered and ">10:00</span>" in rendered
+
+
+@pytest.mark.parametrize(("low", "high", "labels"), [
+    (-3, 7, ["7,8", "2,0", "0,0", "-3,8"]),
+    (-5, 5, ["5,8", "0,0", "-5,8"]),
+    (-4.9, 5, ["5,8", "0,0", "-5,7"]),
+    (-0.2, 20, ["21,6", "9,9", "0,0"]),
+    (0, 5, ["5,5", "2,5", "-0,5"]),
+    (-5, -0.2, ["0,3", "-2,6", "-5,5"]),
+])
+def test_temperature_zero_tick_uses_observations_and_replaces_nearby_labels(low, high, labels) -> None:
+    rendered = render_charts(_report(), {"series": {"outdoor_temperature": {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": low},
+        {"timestamp": "2026-09-05T00:10:00Z", "value": high},
+    ]}}})
+    axis = rendered.split('class="chart-y-axis">')[1].split("</div>")[0]
+    assert [span.split(">")[-1] for span in axis.split("</span>")[:-1]] == labels
+
+
+def test_daily_zero_line_aligns_with_axis_across_separate_series() -> None:
+    rendered = render_charts(_report(), {"resolution": "daily", "series": {
+        "outdoor_temperature": {"points": [{"timestamp": "2026-09-05T00:00:00Z", "value": -2}]},
+        "control_temperature": {"points": [{"timestamp": "2026-09-05T00:00:00Z", "value": 8}]},
+    }})
+    assert '<span style="top:75.8621%">0,0</span>' in rendered
+    assert '<path d="M 0 136.55 H 760" stroke="var(--secondary)"/>' in rendered
 
 
 def test_charts_discard_invalid_points_and_escape_untrusted_labels() -> None:
@@ -92,7 +119,7 @@ def test_chart_data_gap_marker_is_never_joined_after_decimation() -> None:
 
     climate = rendered.split('data-chart="thermal"', 1)[0]
     assert climate.count('<path data-role="control_temperature"') == 2
-    assert "разрывы: 1" in climate
+    assert "разрывы" not in climate
 
 
 def test_explicit_setpoint_packet_does_not_infer_gap_and_renders_step() -> None:
@@ -253,3 +280,38 @@ def test_saved_non_gas_context_change_does_not_carry_chart_packet(tmp_path, monk
     assert db.reports.replace_context(original, changed, "non-gas-test", "original")
     assert db.get_app_meta(key) == original_encoded
     assert not chart_data.rebind_chart_cache(db, original, changed)
+
+
+@pytest.mark.parametrize(("mean", "y", "label"), [(-1.5, "105.52", "-1,5"), (0.0, "90.00", "0,0")])
+def test_outdoor_mean_uses_period_metric_and_keeps_zero_tick(mean, y, label) -> None:
+    report = _report()
+    points = [{"timestamp": "2026-09-05T00:00:00Z", "value": -7.5},
+              {"timestamp": "2026-09-05T01:00:00Z", "value": 7.5}]
+    packet = {"series": {"outdoor_temperature": {"points": points}}}
+    assert "outdoor_mean_temperature_c" not in render_charts(report, packet)
+    report.metrics.append(MetricValue(id="outdoor", name="outdoor_mean_temperature_c", value=mean, unit="°C"))
+    rendered = render_charts(report, packet)
+    assert rendered.count('data-role="outdoor_mean_temperature_c"') == 1
+    assert f'data-role="outdoor_mean_temperature_c" d="M 0 {y} H 760"' in rendered
+    assert 'stroke-dasharray="7 5"' in rendered
+    assert f"Улица · средняя {label} °C</li>" in rendered
+    assert rendered.count(">0,0</span>") == 1
+    room_only = {"series": {"control_temperature": {"points": points}}}
+    assert "outdoor_mean_temperature_c" not in render_charts(report, room_only)
+
+
+def test_room_legend_uses_measured_mean_not_setpoint_or_sample_average() -> None:
+    report = _report()
+    report.metrics.append(MetricValue(id="room", name="mean_temperature_c", value=21.64, unit="°C"))
+    series = {"target_temperature": {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": 23},
+        {"timestamp": "2026-09-05T01:00:00Z", "value": 23},
+    ]}}
+    assert "Помещение · средняя" not in render_charts(report, {"series": series})
+    series["control_temperature"] = {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": 20},
+        {"timestamp": "2026-09-05T01:00:00Z", "value": 22},
+    ]}
+    rendered = render_charts(report, {"series": series})
+    assert rendered.count("Помещение · средняя 21,6 °C</li>") == 1
+    assert 'data-role="target_temperature"' in rendered

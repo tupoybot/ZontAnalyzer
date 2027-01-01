@@ -73,10 +73,15 @@ def render_charts(
     series, bands = _parse_packet(packet)
     daily = isinstance(packet, Mapping) and packet.get("resolution") == "daily"
     period = (report.period_start, report.period_end)
+    room_mean = next((metric.value for metric in report.metrics
+                      if metric.name == "mean_temperature_c" and math.isfinite(metric.value)), None)
+    outdoor_mean = next((metric.value for metric in report.metrics
+                         if metric.name == "outdoor_mean_temperature_c" and math.isfinite(metric.value)), None)
     wanted = set(panel_ids) if panel_ids is not None else {item[0] for item in _PANELS}
     panels = "".join(
         _render_panel(
             panel_id, "Суточные средние" if daily else title, roles, series, bands, timezone, period, daily=daily,
+            outdoor_mean=outdoor_mean, room_mean=room_mean,
         )
         for panel_id, title, roles in _PANELS
         if panel_id in wanted
@@ -152,7 +157,7 @@ def _render_panel(
     panel_id: str, title: str, roles: tuple[str, ...], all_series: Mapping[str, _Series],
     bands: list[tuple[datetime, datetime, str, str]], timezone: ZoneInfo,
     period: tuple[datetime, datetime],
-    *, daily: bool = False,
+    *, daily: bool = False, outdoor_mean: float | None = None, room_mean: float | None = None,
 ) -> str:
     minimum = 1 if daily else 2
     selected = [all_series[role] for role in roles if role in all_series and len(all_series[role].points) >= minimum]
@@ -170,6 +175,7 @@ def _render_panel(
     if right <= left:
         left, right = observed_left, observed_right
     low, high = min(point.value for point in observed), max(point.value for point in observed)
+    crosses_zero = low < 0 < high
     padding = max((high - low) * 0.08, 0.5)
     low, high = low - padding, high + padding
     width, height, inset = 760, 180, 0
@@ -192,10 +198,17 @@ def _render_panel(
         'fill="var(--plot, #fbfcfe)" stroke="var(--border)"/>',
     ]
     y_labels: list[str] = []
-    for fraction in (0, 0.5, 1):
-        y = fraction * plot_height
-        value = high - fraction * (high - low)
-        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="var(--grid, #e6ebf0)"/>')
+    ticks = [high - fraction * (high - low) for fraction in (0, 0.5, 1)]
+    if crosses_zero:
+        # Leave room for a 14px label even at the minimum plot height of 180px.
+        ticks = [value for value in ticks if abs(scale_y(value) - scale_y(0)) >= 18]
+        ticks.append(0.0)
+        ticks.sort(reverse=True)
+    for value in ticks:
+        y = scale_y(value)
+        fraction = y / plot_height
+        stroke = "var(--secondary)" if crosses_zero and value == 0 else "var(--grid, #e6ebf0)"
+        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="{stroke}"/>')
         label = f"{value:.1f}".replace(".", ",")
         y_labels.append(f'<span style="top:{fraction * 100:g}%">{label}</span>')
     visible_bands: list[tuple[str, str]] = []
@@ -211,9 +224,24 @@ def _render_panel(
             f'{html.escape(state)}</title></rect>'
         )
         visible_bands.append((label, state))
-    gap_counts: dict[str, int] = {}
+    mean_legend = ""
+    if (outdoor_mean is not None and low <= outdoor_mean <= high
+            and any(item.role == "outdoor_temperature" for item in selected)):
+        color = style_for("outdoor_temperature").color
+        dash = style_for("target_temperature").dasharray
+        number = f"{outdoor_mean:.1f}".replace(".", ",")
+        caption = f"Улица · средняя {number} °C"
+        svg_parts.append(
+            f'<path data-role="outdoor_mean_temperature_c" d="M {inset} {scale_y(outdoor_mean):.2f} H {width}" '
+            f'stroke="{color}" stroke-dasharray="{dash}" stroke-width="2" vector-effect="non-scaling-stroke">'
+            f'<title>{caption}</title></path>'
+        )
+        mean_legend = (
+            f'<li><span aria-hidden="true" style="width:24px;height:0;border-radius:0;'
+            f'border-top:2px dashed {color};vertical-align:middle"></span>{caption}</li>'
+        )
     for item in selected:
-        paths, gap_count = _paths(item.points, scale_x, scale_y, explicit_gaps=item.explicit_gaps, step=item.step)
+        paths = _paths(item.points, scale_x, scale_y, explicit_gaps=item.explicit_gaps, step=item.step)
         role_style = style_for(item.role)
         dash = f' stroke-dasharray="{role_style.dasharray}"' if role_style.dasharray else ""
         for path in paths:
@@ -231,7 +259,6 @@ def _render_panel(
                     f'fill="{role_style.color}"><title>{day} · {html.escape(item.label)} · '
                     f'{number} {html.escape(item.unit)}</title></circle>'
                 )
-        gap_counts[item.role] = gap_count
     x_labels: list[str] = []
     for fraction in (0, 0.25, 0.5, 0.75, 1):
         at = left + (right - left) * fraction
@@ -248,10 +275,16 @@ def _render_panel(
     legend = "".join(
         '<li data-role="' + html.escape(item.role, quote=True)
         + '"><span style="background:' + style_for(item.role).color
-        + '" aria-hidden="true"></span>' + html.escape(item.label)
-        + html.escape(f" · разрывы: {gap_counts[item.role]}" if gap_counts[item.role] else "") + "</li>"
+        + '" aria-hidden="true"></span>' + html.escape(item.label) + "</li>"
         for item in selected
     )
+    if room_mean is not None and any(item.role == "control_temperature" for item in selected):
+        number = f"{room_mean:.1f}".replace(".", ",")
+        color = style_for("control_temperature").color
+        mean_legend += (
+            f'<li><span aria-hidden="true" style="background:{color}"></span>'
+            f"Помещение · средняя {number} °C</li>"
+        )
     unavailable = f'<p class="chart-note">Нет ряда: {html.escape(", ".join(missing))}.</p>' if missing else ""
     state_legend = _state_legend(visible_bands)
     return (
@@ -259,13 +292,13 @@ def _render_panel(
         f'</figcaption><div class="chart-unit">{html.escape(_unit(selected))}</div>'
         f'<div class="chart-plot-grid"><div class="chart-y-axis">{"".join(y_labels)}</div>'
         f'{"".join(svg_parts)}<div class="chart-x-axis">{"".join(x_labels)}</div></div>'
-        f'<ul class="chart-legend">{legend}</ul>{state_legend}{unavailable}</figure>'
+        f'<ul class="chart-legend">{legend}{mean_legend}</ul>{state_legend}{unavailable}</figure>'
     )
 
 
 def _paths(
     points: tuple[_Point, ...], scale_x: Any, scale_y: Any, *, explicit_gaps: bool = False, step: bool = False,
-) -> tuple[list[str], int]:
+) -> list[str]:
     gaps = [
         (right.at - left.at).total_seconds()
         for left, right in zip(points, points[1:], strict=False)
@@ -274,7 +307,6 @@ def _paths(
     threshold = median(gaps) * 3 if gaps else math.inf
     result: list[str] = []
     current: list[str] = []
-    gap_count = 0
     previous: _Point | None = None
     for point in points:
         inferred_gap = (point.at - previous.at).total_seconds() > threshold if previous is not None else False
@@ -282,8 +314,6 @@ def _paths(
             if current:
                 result.append(" ".join(current))
             current = [f"M {scale_x(point.at):.2f} {scale_y(point.value):.2f}"]
-            if previous is not None:
-                gap_count += 1
         elif step:
             current.append(f"L {scale_x(point.at):.2f} {scale_y(previous.value):.2f}")
             current.append(f"L {scale_x(point.at):.2f} {scale_y(point.value):.2f}")
@@ -292,7 +322,7 @@ def _paths(
         previous = point
     if current:
         result.append(" ".join(current))
-    return result, gap_count
+    return result
 
 
 def _unit(series: list[_Series]) -> str:
