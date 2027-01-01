@@ -68,6 +68,32 @@ def test_charts_render_real_series_split_gaps_and_explicit_state_bands() -> None
     assert ">04:00</span>" in rendered and ">10:00</span>" in rendered
 
 
+@pytest.mark.parametrize(("low", "high", "labels"), [
+    (-3, 7, ["7,8", "2,0", "0,0", "-3,8"]),
+    (-5, 5, ["5,8", "0,0", "-5,8"]),
+    (-4.9, 5, ["5,8", "0,0", "-5,7"]),
+    (-0.2, 20, ["21,6", "9,9", "0,0"]),
+    (0, 5, ["5,5", "2,5", "-0,5"]),
+    (-5, -0.2, ["0,3", "-2,6", "-5,5"]),
+])
+def test_temperature_zero_tick_uses_observations_and_replaces_nearby_labels(low, high, labels) -> None:
+    rendered = render_charts(_report(), {"series": {"outdoor_temperature": {"points": [
+        {"timestamp": "2026-09-05T00:00:00Z", "value": low},
+        {"timestamp": "2026-09-05T00:10:00Z", "value": high},
+    ]}}})
+    axis = rendered.split('class="chart-y-axis">')[1].split("</div>")[0]
+    assert [span.split(">")[-1] for span in axis.split("</span>")[:-1]] == labels
+
+
+def test_daily_zero_line_aligns_with_axis_across_separate_series() -> None:
+    rendered = render_charts(_report(), {"resolution": "daily", "series": {
+        "outdoor_temperature": {"points": [{"timestamp": "2026-09-05T00:00:00Z", "value": -2}]},
+        "control_temperature": {"points": [{"timestamp": "2026-09-05T00:00:00Z", "value": 8}]},
+    }})
+    assert '<span style="top:75.8621%">0,0</span>' in rendered
+    assert '<path d="M 0 136.55 H 760" stroke="var(--secondary)"/>' in rendered
+
+
 def test_charts_discard_invalid_points_and_escape_untrusted_labels() -> None:
     rendered = render_charts(_report(), {"series": {
         "control_temperature": {"label": "<script>x</script>", "points": [

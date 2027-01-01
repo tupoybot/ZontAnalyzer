@@ -170,6 +170,7 @@ def _render_panel(
     if right <= left:
         left, right = observed_left, observed_right
     low, high = min(point.value for point in observed), max(point.value for point in observed)
+    crosses_zero = low < 0 < high
     padding = max((high - low) * 0.08, 0.5)
     low, high = low - padding, high + padding
     width, height, inset = 760, 180, 0
@@ -192,10 +193,17 @@ def _render_panel(
         'fill="var(--plot, #fbfcfe)" stroke="var(--border)"/>',
     ]
     y_labels: list[str] = []
-    for fraction in (0, 0.5, 1):
-        y = fraction * plot_height
-        value = high - fraction * (high - low)
-        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="var(--grid, #e6ebf0)"/>')
+    ticks = [high - fraction * (high - low) for fraction in (0, 0.5, 1)]
+    if crosses_zero:
+        # Leave room for a 14px label even at the minimum plot height of 180px.
+        ticks = [value for value in ticks if abs(scale_y(value) - scale_y(0)) >= 18]
+        ticks.append(0.0)
+        ticks.sort(reverse=True)
+    for value in ticks:
+        y = scale_y(value)
+        fraction = y / plot_height
+        stroke = "var(--secondary)" if crosses_zero and value == 0 else "var(--grid, #e6ebf0)"
+        svg_parts.append(f'<path d="M {inset} {y:.2f} H {width}" stroke="{stroke}"/>')
         label = f"{value:.1f}".replace(".", ",")
         y_labels.append(f'<span style="top:{fraction * 100:g}%">{label}</span>')
     visible_bands: list[tuple[str, str]] = []
