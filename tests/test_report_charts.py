@@ -56,7 +56,8 @@ def test_charts_render_real_series_split_gaps_and_explicit_state_bands() -> None
 
     assert rendered.count('<svg class="chart-svg"') == 2
     assert 'data-chart="climate"' in rendered and 'data-chart="thermal"' in rendered
-    assert "Гостиная" in rendered and "разрывы: 1" in rendered
+    assert "Гостиная</li>" in rendered and "разрывы" not in rendered
+    assert rendered.count('<path data-role="control_temperature"') == 2
     assert "<title>ГВС: dhw</title>" in rendered
     assert 'class="chart-state-legend"' in rendered
     assert "Пламя ГВС: ГВС" in rendered
@@ -118,7 +119,7 @@ def test_chart_data_gap_marker_is_never_joined_after_decimation() -> None:
 
     climate = rendered.split('data-chart="thermal"', 1)[0]
     assert climate.count('<path data-role="control_temperature"') == 2
-    assert "разрывы: 1" in climate
+    assert "разрывы" not in climate
 
 
 def test_explicit_setpoint_packet_does_not_infer_gap_and_renders_step() -> None:

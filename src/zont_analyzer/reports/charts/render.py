@@ -238,9 +238,8 @@ def _render_panel(
             f'<li><span aria-hidden="true" style="width:24px;height:0;border-radius:0;'
             f'border-top:2px dashed {color};vertical-align:middle"></span>{caption}</li>'
         )
-    gap_counts: dict[str, int] = {}
     for item in selected:
-        paths, gap_count = _paths(item.points, scale_x, scale_y, explicit_gaps=item.explicit_gaps, step=item.step)
+        paths = _paths(item.points, scale_x, scale_y, explicit_gaps=item.explicit_gaps, step=item.step)
         role_style = style_for(item.role)
         dash = f' stroke-dasharray="{role_style.dasharray}"' if role_style.dasharray else ""
         for path in paths:
@@ -258,7 +257,6 @@ def _render_panel(
                     f'fill="{role_style.color}"><title>{day} · {html.escape(item.label)} · '
                     f'{number} {html.escape(item.unit)}</title></circle>'
                 )
-        gap_counts[item.role] = gap_count
     x_labels: list[str] = []
     for fraction in (0, 0.25, 0.5, 0.75, 1):
         at = left + (right - left) * fraction
@@ -275,8 +273,7 @@ def _render_panel(
     legend = "".join(
         '<li data-role="' + html.escape(item.role, quote=True)
         + '"><span style="background:' + style_for(item.role).color
-        + '" aria-hidden="true"></span>' + html.escape(item.label)
-        + html.escape(f" · разрывы: {gap_counts[item.role]}" if gap_counts[item.role] else "") + "</li>"
+        + '" aria-hidden="true"></span>' + html.escape(item.label) + "</li>"
         for item in selected
     )
     unavailable = f'<p class="chart-note">Нет ряда: {html.escape(", ".join(missing))}.</p>' if missing else ""
@@ -292,7 +289,7 @@ def _render_panel(
 
 def _paths(
     points: tuple[_Point, ...], scale_x: Any, scale_y: Any, *, explicit_gaps: bool = False, step: bool = False,
-) -> tuple[list[str], int]:
+) -> list[str]:
     gaps = [
         (right.at - left.at).total_seconds()
         for left, right in zip(points, points[1:], strict=False)
@@ -301,7 +298,6 @@ def _paths(
     threshold = median(gaps) * 3 if gaps else math.inf
     result: list[str] = []
     current: list[str] = []
-    gap_count = 0
     previous: _Point | None = None
     for point in points:
         inferred_gap = (point.at - previous.at).total_seconds() > threshold if previous is not None else False
@@ -309,8 +305,6 @@ def _paths(
             if current:
                 result.append(" ".join(current))
             current = [f"M {scale_x(point.at):.2f} {scale_y(point.value):.2f}"]
-            if previous is not None:
-                gap_count += 1
         elif step:
             current.append(f"L {scale_x(point.at):.2f} {scale_y(previous.value):.2f}")
             current.append(f"L {scale_x(point.at):.2f} {scale_y(point.value):.2f}")
@@ -319,7 +313,7 @@ def _paths(
         previous = point
     if current:
         result.append(" ".join(current))
-    return result, gap_count
+    return result
 
 
 def _unit(series: list[_Series]) -> str:
