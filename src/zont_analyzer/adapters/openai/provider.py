@@ -8,8 +8,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from openai import OpenAI, pydantic_function_tool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from openai import OpenAI
+from pydantic import BaseModel, ConfigDict, Field
 
 from zont_analyzer.adapters.ydb.ai_usage import AiUsageRepository
 from zont_analyzer.adapters.ydb.application import Database
@@ -387,31 +387,6 @@ def _validate_structured_result(
     return validated
 
 
-_RECOVERABLE_OUTPUT = {"incomplete:max_output_tokens", "invalid:structured_output"}
-_COMPACT_PROMPT = """
-Return a compact answer. Focus on the single most important finding. Use at most
-one item per list, omit optional detail, and keep each narrative under 400 characters.
-Preserve required fields and evidence. Use empty lists for unsupported claims.
-"""
-
-
-class _UnusableOutput(RuntimeError):
-    """Terminal provider response eligible for one separately budgeted request."""
-
-
-def _response_result(response: Any, packet: dict[str, Any]) -> AnalysisResult:
-    if response.status == "incomplete" and getattr(response.incomplete_details, "reason", None) == "max_output_tokens":
-        raise _UnusableOutput("incomplete:max_output_tokens")
-    if response.status != "completed" or not response.output_text:
-        raise RuntimeError("OpenAI response did not contain parsed output")
-    try:
-        parsed = _StructuredAnalysisResult.model_validate_json(response.output_text)
-        return _validate_structured_result(parsed, packet)
-    except ValidationError:
-        # Keep the model's text out of the error ledger and logs.
-        raise _UnusableOutput("invalid:structured_output") from None
-
-
 class AIRequestPending(RuntimeError):
     """An already dispatched request cannot be safely sent again."""
 
@@ -452,13 +427,6 @@ class OpenAIAnalyst:
             raise AIRequestDeferred("insufficient invocation time for bounded AI request and save", packet=packet)
 
     def analyze(self, packet: dict[str, Any]) -> AnalysisResult:
-        try:
-            return self._attempt(packet, compact=False)
-        except _UnusableOutput:
-            # The first failure is durable. Restarts follow the same two keys.
-            return self._attempt(packet, compact=True)
-
-    def _attempt(self, packet: dict[str, Any], *, compact: bool) -> AnalysisResult:
         encoded = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         kind = str(packet.get("period", {}).get("kind", "daily"))
@@ -468,13 +436,6 @@ class OpenAIAnalyst:
             if kind == "daily"
             else getattr(self.config.openai, "review_reasoning_effort", None)
         ) or self.config.openai.reasoning_effort
-        prompt = SYSTEM_PROMPT
-        prompt_version = PROMPT_VERSION
-        if compact:
-            prompt += _COMPACT_PROMPT
-            prompt_version += "-compact-v1"
-            if reasoning_effort in {"high", "xhigh", "max"}:
-                reasoning_effort = "medium"
         settings_version = str(getattr(self.config.openai, "settings_version", "config"))
         # YAML can name a model added after this release.  Validate the published
         # local compatibility table only when it knows that model.
@@ -482,7 +443,7 @@ class OpenAIAnalyst:
             validate_profile(model, reasoning_effort)
         config_fingerprint = {
             "model": model,
-            "prompt_version": prompt_version,
+            "prompt_version": PROMPT_VERSION,
             "schema_version": SCHEMA_VERSION,
             "reasoning_effort": reasoning_effort,
             "max_output_tokens": MAX_OUTPUT_TOKENS,
@@ -496,7 +457,7 @@ class OpenAIAnalyst:
         # budget even though it is not in the visible prompt.
         estimated_input = max(
             1,
-            len(prompt.encode("utf-8"))
+            len(SYSTEM_PROMPT.encode("utf-8"))
             + len(encoded.encode("utf-8"))
             + len(schema_encoded.encode("utf-8")),
         )
@@ -504,12 +465,12 @@ class OpenAIAnalyst:
         # inventing provenance; their report remains explicitly unknown.
         legacy_request_key = hashlib.sha256(
             json.dumps({"config": {
-                "model": model, "prompt_version": prompt_version,
+                "model": model, "prompt_version": PROMPT_VERSION,
                 "reasoning_effort": reasoning_effort, "max_output_tokens": 6000,
             }, "input": encoded}, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
         reservation = self.ledger.cached(request_key)
-        if not compact and reservation is None and legacy_request_key != request_key:
+        if reservation is None and legacy_request_key != request_key:
             reservation = self.ledger.cached(legacy_request_key)
             if reservation is not None:
                 request_key = legacy_request_key
@@ -520,7 +481,7 @@ class OpenAIAnalyst:
             ledger_job_key = _report_id_from_packet(packet) or f"analysis:{digest}"
             reservation = self.ledger.reserve(
                 request_key, ledger_job_key,
-                {"input_hash": digest, "prompt_version": prompt_version,
+                {"input_hash": digest, "prompt_version": PROMPT_VERSION,
                  "model": model, "reasoning_effort": reasoning_effort,
                  "settings_version": settings_version,
                  "report_id": _report_id_from_packet(packet)},
@@ -533,8 +494,6 @@ class OpenAIAnalyst:
                 return AnalysisResult.model_validate(reservation["result"])
             if reservation.get("status") in ("failure", "error"):
                 detail = str(reservation.get("error") or "unknown failure")
-                if detail in _RECOVERABLE_OUTPUT:
-                    raise _UnusableOutput(detail)
                 raise RuntimeError(f"The same OpenAI request previously failed: {detail}")
             if reservation.get("status") != "prepared":
                 raise AIRequestPending(str(reservation.get("key") or request_key),
@@ -560,24 +519,21 @@ class OpenAIAnalyst:
                 self.client = OpenAI(api_key=self._api_key, max_retries=0, timeout=120.0)
             observe("zont_openai_calls_total")
             with span("zont_openai"):
-                response = self.client.responses.create(
+                response = self.client.responses.parse(
                     model=model,
                     reasoning={"effort": reasoning_effort},
                     input=[
-                        {"role": "system", "content": prompt},
+                        {"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": encoded},
                     ],
-                    text={"format": {
-                        "type": "json_schema", "name": _StructuredAnalysisResult.__name__, "strict": True,
-                        "schema": pydantic_function_tool(_StructuredAnalysisResult)["function"]["parameters"],
-                    }},
+                    text_format=_StructuredAnalysisResult,
                     store=False,
                     max_output_tokens=MAX_OUTPUT_TOKENS,
                 )
-            if response.status not in {"completed", "incomplete", "failed", "cancelled"}:
-                response = None
-                raise RuntimeError("OpenAI response did not confirm a terminal status")
-            result = _response_result(response, packet)
+            parsed = response.output_parsed
+            if parsed is None:
+                raise RuntimeError("OpenAI response did not contain parsed output")
+            result = _validate_structured_result(parsed, packet)
         except Exception as exc:
             observe("zont_openai_failures_total")
             usage = getattr(response, "usage", None)
@@ -590,8 +546,6 @@ class OpenAIAnalyst:
                 cached_tokens=cached_tokens, output_tokens=output_tokens,
                 charge_reserved=usage is None,
             )
-            if isinstance(exc, _UnusableOutput):
-                raise
             raise RuntimeError(_provider_error_message(exc)) from exc
 
         usage = getattr(response, "usage", None)
@@ -602,7 +556,7 @@ class OpenAIAnalyst:
             "response_model": getattr(response, "model", None),
             "parameters": {"reasoning_effort": reasoning_effort, "max_output_tokens": MAX_OUTPUT_TOKENS},
             "generated_at": datetime.now(UTC).isoformat(),
-            "prompt_version": prompt_version,
+            "prompt_version": PROMPT_VERSION,
             "schema_version": SCHEMA_VERSION,
             "settings_version": settings_version,
             "ai_log_id": log_id,
