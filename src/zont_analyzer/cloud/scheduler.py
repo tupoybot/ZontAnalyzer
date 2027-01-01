@@ -18,7 +18,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from zont_analyzer.application.analysis import AnalysisService
-from zont_analyzer.application.period_schedule import daily_inputs_pending, scheduled_periods
+from zont_analyzer.application.period_schedule import daily_inputs_pending, scheduled_periods, seasonal_schedule_cutoff
 from zont_analyzer.cloud.heavy_work import HeavyWorkLease
 from zont_analyzer.cloud.limits import DEFAULT_LONG_JOB_SECONDS, MAX_LONG_JOB_SECONDS
 from zont_analyzer.cloud.report_jobs import MIN_COLLECTION_SECONDS, ReportJobRunner
@@ -260,6 +260,18 @@ class ProductionScheduler:
             return None
         pending = state.get(lane + "_pending")
         deferred = state.setdefault(lane + "_deferred", [])
+        if lane == "seasonal" and (pending or deferred):
+            timezone = self.runtime.config.home.effective_timezone
+            cutoff = seasonal_schedule_cutoff(reference.astimezone(ZoneInfo(timezone)).date(), timezone)
+
+            def current_checkpoint(item: dict[str, Any]) -> bool:
+                period = Period.model_validate(item["period"])
+                return period.observed_end <= cutoff if period.complete else period.observed_end == cutoff
+
+            deferred[:] = [item for item in deferred if current_checkpoint(item)]
+            if pending is not None and not current_checkpoint(pending):
+                state.pop("seasonal_pending")
+                pending = None
         if lane == "daily" and (pending or deferred):
             urgent_daily = self._missing_recent_daily(reference, deferred)
             if urgent_daily is not None and (

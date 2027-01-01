@@ -85,7 +85,9 @@ class ReportTransport(httpx.BaseTransport):
             if len(body) > MAX_REPORT_REQUEST_BYTES:
                 observe("zont_egress_limit_total", direction="sent")
                 raise ValueError("request byte limit")
-        bounded = httpx.Request(request.method, target, headers=request.headers, content=bytes(body))
+        bounded = httpx.Request(
+            request.method, target, headers=request.headers, content=bytes(body), extensions=request.extensions,
+        )
         observe("zont_egress_bytes_total", len(body), destination=destination, direction="sent")
         response = transport.handle_request(bounded)
         try:
