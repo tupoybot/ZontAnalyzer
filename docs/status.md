@@ -2,19 +2,27 @@
 
 `#for-human`
 
-Обновлено 27 ноября 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
+Обновлено 2 января 2027 года. [Project](https://github.com/users/tupoybot/projects/1) ·
 [План](./implementation_plan.md) · [Карта документов](./README.md).
 
 ## Рабочая версия
 
-В облаке работает коммит `28302e8cb7ad50f17df49a38c6c1ec0201ea03fb`, образ `sha256:f7922292d30debefc6f79948c3082132bf154612e28adffe480088e476a54722`. Он включает
-исправления отчётов [#121](https://github.com/tupoybot/ZontAnalyzer/pull/121),
-журналов [#123](https://github.com/tupoybot/ZontAnalyzer/pull/123) и расчётов
-газа [#125](https://github.com/tupoybot/ZontAnalyzer/pull/125). Terraform обновил
-образ приложения. Проверены готовность, авторизация и приём событий от обоих
-контейнеров в Monium.
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/45932022244) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/45933412697).
+В облаке проверены активный коммит `c2341b8e5bbb0a511d210b23bd9015a9cb442f62`
+и образ `sha256:842ff0d115d63b56d5a87284e6d7c0ab9d9c884cc9bd140cc7c2087522e9a133`.
+Эта версия уже содержит исправления [PR #121](https://github.com/tupoybot/ZontAnalyzer/pull/121).
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53196266041) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53197957948).
+
+## Журналы в Monium
+
+При [переходе на Monium](https://github.com/tupoybot/ZontAnalyzer/pull/123)
+приложение и диагностический контейнер подтвердили доставку событий.
+Без подтверждения от каждого из них выпуск останавливается.
+Прежняя группа Cloud Logging сохранена. Terraform больше не обращается к ней,
+а полный план после перехода не показал изменений. Встроенные журналы
+шлюза остаются отключёнными.
+[Проверка доставки](../infra/README.md#журналы-в-monium) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/45548421174).
 
 ## Что изменилось в отчётах
 
@@ -38,15 +46,16 @@
 модели, когда та описывает тот же расход. Суммы котла и общего счётчика
 показываются отдельно. [Правила расчёта и приёмки](https://github.com/tupoybot/ZontAnalyzer/issues/124).
 
-## Что ожидает приёмки
+## Приёмка отчётов и расход YDB
 
-На одном из прежних образов обычные сутки потребовали на 7,0% меньше единиц запросов
-YDB относительно заранее выбранной базы. Для текущего образа отдельно проверяются
-сутки 28 ноября и недельный расчёт 30 ноября по Москве. Оба замера включают
-расход провайдера, выполненные сборы и отчёты, ошибки и очередь публикации.
-До подтверждения обоих результатов три PR, связанные задачи и
-[веха 12](https://github.com/tupoybot/ZontAnalyzer/milestone/12) открыты.
+Владелец принял [#120](https://github.com/tupoybot/ZontAnalyzer/issues/120)
+с учётом последующей динамики расходов. За 28 ноября расход был на 9,0% ниже
+базы, но сведения о выполненных заданиях и очереди неполны. За 30 ноября
+нельзя выделить расход штатного недельного расчёта одной версии.
+[Результаты измерений](./reports/regulation-acceptance.md#суточный-расход-в-рабочей-среде) ·
 [Порядок проверки расхода](./development/ydb-cost-acceptance.md#суточная-проверка).
+
+## Что осталось
 
 Независимая проверка восстановления YDB ведётся в [#79](https://github.com/tupoybot/ZontAnalyzer/issues/79).
 Последний зафиксированный полный вход через Identity Hub остановила CAPTCHA.
