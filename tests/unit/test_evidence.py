@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from zont_analyzer.analytics.evidence import (
@@ -8,6 +9,8 @@ from zont_analyzer.analytics.evidence import (
     SignalMetadata,
     SignalSeries,
     StateSample,
+    _normalise_series,
+    _stat_over_intervals,
     build_evidence,
 )
 
@@ -30,6 +33,24 @@ def _series(key: str, role: str, values: list[tuple[int, float]]) -> SignalSerie
 
 def _metric(packet: object, name: str) -> float | None:
     return next(item.value for item in packet.metrics if item.name == name)  # type: ignore[union-attr]
+
+
+def test_interval_statistics_preserve_partial_coverage_and_sample_boundaries() -> None:
+    def at(minutes: int) -> datetime:
+        return START + timedelta(minutes=minutes)
+
+    raw = _series("mod", "modulation", [(20, 30), (10, 20), (0, 10), (10, 20), (18, 30), (18, 40)])
+    series = _normalise_series(replace(raw, unknown_at=(at(12),)))
+    stat = _stat_over_intervals(series, [(at(5), at(15)), (at(18), at(20))])
+
+    # The first window carries the preceding sample through minute 10, and
+    # the explicit unknown at minute 12 stops the next value. The conflicting
+    # duplicates leave the second window unknown until its right boundary.
+    assert stat.mean == 12.8571
+    assert stat.coverage_pct == 58.33
+    assert (stat.median, stat.p90) == (10, 20)
+    assert (stat.first, stat.last) == (10, 20)
+    assert stat.sample_count == 3
 
 
 def test_time_weighted_alignment_weather_and_stable_ids_are_input_order_independent() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -411,21 +412,22 @@ def _first_return(
     *,
     episode_end: datetime,
     states: list[BoilerStateSample],
-    worktime: list[tuple[datetime, float]],
+    heating_states: list[BoilerStateSample],
+    positive_worktime: list[datetime],
     window_end: datetime,
 ) -> tuple[datetime | None, str | None, bool]:
-    candidates: list[tuple[datetime, str, bool]] = []
-    for sample in states:
-        if episode_end <= sample.timestamp <= window_end and sample.purpose == BoilerPurpose.HEATING:
-            candidates.append((sample.timestamp, "ch", not sample.flame_on))
-    for timestamp, value in worktime:
-        if episode_end <= timestamp <= window_end and value > 0:
-            state = _value_at([(sample.timestamp, sample) for sample in states], timestamp)
-            candidates.append((timestamp, "worktime", state is not None and not state.flame_on))
-    if not candidates:
+    heating_index = bisect_left(heating_states, episode_end, key=lambda sample: sample.timestamp)
+    worktime_index = bisect_left(positive_worktime, episode_end)
+    heating = heating_states[heating_index] if heating_index < len(heating_states) else None
+    worktime = positive_worktime[worktime_index] if worktime_index < len(positive_worktime) else None
+    if heating is not None and heating.timestamp <= window_end and (
+        worktime is None or heating.timestamp <= worktime
+    ):
+        return heating.timestamp, "ch", not heating.flame_on
+    if worktime is None or worktime > window_end:
         return None, None, False
-    timestamp, source, without_flame = min(candidates, key=lambda item: item[0])
-    return timestamp, source, without_flame
+    state_index = bisect_right(states, worktime, key=lambda sample: sample.timestamp)
+    return worktime, "worktime", state_index > 0 and not states[state_index - 1].flame_on
 
 
 def _hot_tail_seconds(
@@ -526,6 +528,8 @@ def analyze_dhw_interactions(
     heating_worktime = heating_worktime_samples or []
     flow_temperatures = flow_temperature_samples or []
     states = classify_boiler_states(boiler_state_samples)
+    heating_states = [sample for sample in states if sample.purpose == BoilerPurpose.HEATING]
+    positive_worktime = sorted(timestamp for timestamp, value in heating_worktime if value > 0)
     temperature_timestamps = [timestamp for timestamp, _value in dhw_temperature_samples]
     maximum_temperature_gap = _maximum_gap(temperature_timestamps)
     intervals, maximum_state_gap = _state_intervals(
@@ -611,7 +615,8 @@ def analyze_dhw_interactions(
         returned_at, return_source, returned_without_flame = _first_return(
             episode_end=episode.end,
             states=states,
-            worktime=heating_worktime,
+            heating_states=heating_states,
+            positive_worktime=positive_worktime,
             window_end=followup_end,
         )
         return_delay = (returned_at - episode.end).total_seconds() / 60 if returned_at else None
