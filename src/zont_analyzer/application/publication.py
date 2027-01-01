@@ -149,6 +149,11 @@ def _publish_report_locked(
                 published_report = candidate
         except (OSError, ValueError):
             pass
+    if published_report is report and report.kind == "seasonal":
+        from .seasonal_overview import ensure_seasonal_overview
+
+        report = ensure_seasonal_overview(runtime.db, report)
+        published_report = report
     rendered = render_html(
         published_report,
         runtime.db.recommendation_views_for_report(published_report.id),

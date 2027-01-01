@@ -235,21 +235,21 @@ def render_owner_forms(report: Report, owner_data: dict[str, Any] | None = None)
         gas_form = gas_form.replace('  <details id="gas-editor"', tariff_form + '\n  <details id="gas-editor"', 1)
     ai_forms = render_ai_forms(owner_data)
     return f"""<style>
-.owner-forms{{margin:1.2rem 0;font:inherit}}.owner-form{{padding:1rem;margin:.8rem 0;background:#f6f8fa;border-radius:.6rem}}
+.owner-forms{{margin:1.2rem 0;font:inherit}}.owner-form{{padding:1rem;margin:.8rem 0;background:var(--elevated);border-radius:.6rem}}
 .owner-form summary{{cursor:pointer;font-weight:700;font-size:1.1rem}}.owner-fields{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:1rem;margin-top:1rem}}
-.owner-field-group{{min-width:0;margin:1rem 0 0;padding:.7rem;border:1px solid #dfe5eb;border-radius:.45rem;display:grid;grid-template-columns:1fr;align-content:start;gap:.7rem}}.owner-field-group legend{{padding:0 .35rem;font-weight:700;color:#334155;grid-column:1/-1}}
-.owner-field{{min-width:0;display:grid;align-content:start;align-items:start;gap:.5rem;padding:.65rem;background:white;border:1px solid #dfe5eb;border-radius:.45rem}}
+.owner-field-group{{min-width:0;margin:1rem 0 0;padding:.7rem;border:1px solid var(--border);border-radius:.45rem;display:grid;grid-template-columns:1fr;align-content:start;gap:.7rem}}.owner-field-group legend{{padding:0 .35rem;font-weight:700;color:var(--text);grid-column:1/-1}}
+.owner-field{{min-width:0;display:grid;align-content:start;align-items:start;gap:.5rem;padding:.65rem;background:var(--surface);border:1px solid var(--border);border-radius:.45rem}}
 .owner-field label,.owner-gas label{{display:grid;gap:.3rem;font-weight:600}}.owner-inline{{display:flex!important;align-items:center;margin:.7rem 0;font-weight:400!important}}
 .owner-field input,.owner-gas input,.owner-field select{{box-sizing:border-box;width:100%;font:inherit;padding:.4rem;border:1px solid #aeb9c4;border-radius:.3rem}}
-.owner-inline input,.owner-tristate{{width:auto!important}}.owner-source,.owner-help{{overflow-wrap:anywhere;color:#536579;font-size:.9rem}}.owner-actions{{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}}
+.owner-inline input,.owner-tristate{{width:auto!important}}.owner-source,.owner-help{{overflow-wrap:anywhere;color:var(--secondary);font-size:.9rem}}.owner-actions{{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}}
 .owner-actions button,.owner-reset,.owner-secondary{{font:inherit;padding:.4rem .7rem;border:0;border-radius:.35rem;background:#287943;color:#fff;cursor:pointer}}
 .owner-secondary{{background:#516275}}
 .owner-gas-controls{{display:flex;gap:.5rem;flex-wrap:wrap}}
 .owner-forms .owner-secondary:hover,.owner-forms .owner-reset:hover{{background:#394b60;color:#fff}}
 .owner-forms .owner-actions button:hover{{background:#1b6033;color:#fff}}
 .owner-forms .owner-reset{{justify-self:start;min-height:40px}}.owner-gas-summary{{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}}.owner-gas-summary p{{margin:.2rem 0;font-weight:700}}
-.owner-gas-editor{{margin-top:.8rem;padding:.7rem;background:#fff;border:1px solid #dfe5eb;border-radius:.45rem}}.owner-gas-editor summary{{font-size:1rem}}
-.owner-reset{{background:#687789;font-size:.85rem}}.owner-message.error{{color:#9b251d}}.owner-message.ok{{color:#185c2d}}
+.owner-gas-editor{{margin-top:.8rem;padding:.7rem;background:var(--surface);border:1px solid var(--border);border-radius:.45rem}}.owner-gas-editor summary{{font-size:1rem}}
+.owner-reset{{background:#58687b;font-size:.85rem}}.owner-message.error{{color:var(--danger)}}.owner-message.ok{{color:var(--success)}}
 .owner-forms pre{{white-space:pre-wrap;overflow-wrap:anywhere}}
 @media(max-width:560px){{.owner-fields,.owner-field-group{{grid-template-columns:1fr}}.owner-form{{padding:.7rem}}}}
 </style><section class="owner-forms" data-owner-forms data-device-id="{html.escape(device_id, quote=True)}" data-report-id="{html.escape(report.id, quote=True)}">

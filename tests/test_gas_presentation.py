@@ -279,3 +279,161 @@ def test_saved_daily_totals_explain_missing_days_and_separate_scopes() -> None:
         assert "Котёл · дней: 4 · 4,50 м³" in output
         assert "Весь счётчик · дней: 2 · 8,50 м³" in output
         assert "13,00 м³" not in output
+
+
+@pytest.mark.parametrize("kind", ["weekly", "monthly", "seasonal"])
+def test_mixed_scope_period_shows_separate_subtotals_without_total_or_global_price(kind: str) -> None:
+    from zont_analyzer.reports.presentation import gas_distribution_card, gas_period_card, gas_scope_totals
+
+    gas = {
+        "status": "partial", "scope": "mixed", "volume_m3": None,
+        "cost": {"status": "available", "amounts": [{"currency": "RUB", "amount": "999"}]},
+        "aggregation": {
+            "available_days": 6, "expected_days": 6,
+            "scope_totals": [
+                {"scope": "boiler", "days": 5, "volume_m3": 28.25,
+                 "cost": {"status": "available", "amounts": [{"currency": "RUB", "amount": "280"}]}},
+                {"scope": "whole_meter", "days": 1, "volume_m3": 4.5,
+                 "cost": {"status": "unknown", "amounts": []}},
+            ],
+        },
+    }
+    report = _report(gas, kind)
+
+    compact = gas_distribution_card(gas)
+    details = gas_period_card(report)
+    assert gas_scope_totals(gas) == [
+        "Разные источники по дням; общий объём и его стоимость не складываются.",
+        "Котёл · дней: 5 · 28,25 м³ · 280,00 руб.",
+        "Весь счётчик · дней: 1 · 4,50 м³",
+    ]
+    for rendered in (compact, details, render_html(report)):
+        assert "Разные источники" in rendered
+        assert "Котёл · дней: 5 · 28,25 м³ · 280,00 руб." in rendered
+        assert "Весь счётчик · дней: 1 · 4,50 м³" in rendered
+        assert "999,00 руб." not in rendered
+        assert "32,75 м³" not in rendered
+    assert "Нет данных" not in compact
+    assert "Расход по отдельным источникам: Разные источники" in details
+
+
+def test_mixed_scope_without_scope_rows_does_not_invent_subtotals() -> None:
+    from zont_analyzer.reports.presentation import gas_distribution_card, gas_period_card
+
+    report = _report({
+        "status": "partial", "scope": "mixed", "volume_m3": None,
+        "aggregation": {"scope_totals": []},
+    }, "seasonal")
+    compact = gas_distribution_card(report.context["gas"])
+    details = gas_period_card(report)
+
+    assert "Разные источники" in compact and "Нет данных" not in compact
+    assert "Разные источники" in details
+    assert "Нет данных" not in details
+    assert "Котёл · дней:" not in details
+
+
+def test_seasonal_selected_gas_total_shows_sum_quality_and_scope_without_global_cost() -> None:
+    from zont_analyzer.reports.presentation import gas_distribution_card, gas_period_card
+
+    selected_total = {
+        "volume_m3": 32.75, "included_days": 6, "expected_days": 6,
+        "scope_totals": [
+            {"scope": "boiler", "days": 5, "volume_m3": 28.25},
+            {"scope": "whole_meter", "days": 1, "volume_m3": 4.5},
+        ],
+        "accuracy": {
+            "measured_days": 1, "estimated_days": 5, "extrapolated_days": 0,
+            "partial_days": 0, "telemetry_coverage_pct": 97.5,
+            "uncertainty_pct": None, "lower_m3": 10, "upper_m3": 50,
+            "mixed_scopes": True,
+            "model_validation": [
+                {"estimated_days": 5, "relative_error_pct": 6.4, "heldout_interval_count": 3},
+            ],
+        },
+    }
+    gas = {
+        "status": "partial", "scope": "mixed", "volume_m3": None,
+        "cost": {"status": "available", "amounts": [{"currency": "RUB", "amount": "777"}]},
+        "aggregation": {"selected_total": selected_total},
+    }
+    report = _report(gas, "seasonal")
+
+    compact = gas_distribution_card(gas, selected_total=selected_total)
+    details = gas_period_card(report)
+    page = render_html(report)
+    assert "32,75 м³" in compact
+    assert "6/6 дней" not in compact
+    assert "Качество данных" not in compact
+    for output in (details, page):
+        assert "32,75 м³" in output
+        assert "6/6 дней" in output
+        assert "оценено: 5" in output
+        assert "измерено: 1" in output
+        assert "Состав: котёл: 5 дн.; весь счётчик: 1 дн." in output
+        assert "Ошибка модели на 3 проверочных интервалах — 6,4 % (использована за 5 дн.)." in output
+        assert "777,00" not in output
+    assert "Сумма границ дневных оценок: 10,00 м³ — 50,00 м³; это не вероятностный интервал." in details
+    assert "Нет данных" not in compact
+
+
+def test_seasonal_monthly_gas_reuses_distribution_and_hides_provenance_under_details() -> None:
+    from zont_analyzer.reports.presentation import gas_distribution_card, gas_period_card, selected_season_gas_total
+
+    gas = {
+        "algorithm_version": "gas-season-monthly-v1", "status": "estimated", "scope": "mixed", "volume_m3": 94.16,
+        "cost": {"status": "available", "amounts": [{"currency": "RUB", "amount": "816.53"}]},
+        "purpose_split": {
+            "status": "estimated", "total_modelled_m3": 94.16, "unallocated_m3": 0,
+            "components": {"heating": {"volume_m3": 81.23}, "dhw": {"volume_m3": 11.9},
+                           "purpose_unknown": {"volume_m3": 1.03}},
+        },
+    }
+    report = _report(gas, "seasonal")
+    report.context["seasonal_overview"] = {"gas_selected_total": {"volume_m3": 123.45}}
+    assert selected_season_gas_total(report) is None
+
+    season = gas_distribution_card(gas)
+    month = gas_distribution_card({**gas, "algorithm_version": "monthly-test", "scope": "boiler"})
+    assert season.split('<div class="gas-distribution">')[1] == month.split('<div class="gas-distribution">')[1]
+    assert season.count('class="gas-kpi-value') == 2
+    assert "94,16 м³" in season and "816,53 руб." in season
+    assert "сохранённых данных" not in season and "123,45" not in season
+    assert "gas-reliability" not in season
+    details = gas_period_card(report)
+    assert details.startswith('<details class="metric-group gas-period-card">')
+    assert "сохранённых данных по месяцам" in details
+    assert "123,45" not in details
+    report.context["seasonal_overview"] = {
+        "algorithm_version": "seasonal-overview-v2",
+        "gas_selected_total": {
+            "volume_m3": 94.16, "included_days": 20, "expected_days": 20,
+            "accuracy": {
+                "estimated_days": 20, "telemetry_coverage_pct": 96.2, "lower_m3": 50, "upper_m3": 140,
+                "model_validation": [{"estimated_days": 8, "heldout_interval_count": 4, "relative_error_pct": 7.3}],
+            },
+        },
+    }
+    details = gas_period_card(report)
+    assert "Учтено 20/20 дней" in details
+    assert "оценено: 20" in details
+    assert "Ошибка модели на 4 проверочных интервалах" in details
+    assert "расчётных границ" in details
+    assert details.count("Расход газа за период: 94,16 м³") == 1
+    assert "Сумма дневных значений" not in details
+
+
+def test_seasonal_total_uses_legacy_overview_fallback() -> None:
+    from zont_analyzer.reports.presentation import gas_period_card
+
+    report = _report({"status": "partial", "scope": "mixed"}, "seasonal")
+    report.context["seasonal_overview"] = {
+        "gas_selected_total": {
+            "volume_m3": 12, "included_days": 1, "expected_days": 1,
+            "accuracy": {"measured_days": 1, "mixed_scopes": False}, "scope_totals": [],
+        },
+    }
+    details = gas_period_card(report)
+    assert "12,00 м³" in details
+    assert "1/1 дней" in details
+    assert "Нет данных" not in details

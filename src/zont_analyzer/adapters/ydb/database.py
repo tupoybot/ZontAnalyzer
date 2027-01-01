@@ -148,6 +148,7 @@ class YdbDatabase:
     def read_table(
         self, table: str, *, columns: list[str], key_range: Any,
         consume: Callable[[Iterator[Any]], T],
+        row_limit: int | None = None,
     ) -> T:
         """Consume a bounded key range without materializing raw rows.
 
@@ -156,6 +157,8 @@ class YdbDatabase:
         """
         if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
             raise ValueError("invalid table name")
+        if row_limit is not None and not 1 <= row_limit <= 10000:
+            raise ValueError("row_limit must be between 1 and 10000")
 
         def read() -> T:
             session = self.driver.table_client.session().create(
@@ -164,7 +167,7 @@ class YdbDatabase:
             try:
                 stream = session.read_table(
                     self.path + "/" + table, columns=columns, key_range=key_range,
-                    ordered=True, use_snapshot=True,
+                    ordered=True, row_limit=row_limit, use_snapshot=True,
                     settings=ydb.BaseRequestSettings().with_timeout(60),
                 )
                 try:

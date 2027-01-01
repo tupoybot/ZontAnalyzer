@@ -393,20 +393,135 @@ _GAS_SCOPES = {
 }
 
 
+def _gas_from_months(gas: Mapping[str, Any]) -> bool:
+    return gas.get("algorithm_version") == "gas-season-monthly-v1"
+
+
 def gas_scope_totals(gas: dict[str, Any]) -> list[str]:
+    """Describe mixed-scope subtotals without inventing a combined total."""
     aggregation = gas.get("aggregation")
-    if gas.get("scope") != "mixed" or not isinstance(aggregation, dict):
+    if _gas_from_months(gas) or gas.get("scope") != "mixed" or not isinstance(aggregation, dict):
         return []
     rows = aggregation.get("scope_totals")
     if not isinstance(rows, list):
-        return []
-    lines = ["Дневные отчёты охватывают разных потребителей газа. Суммы показаны отдельно."]
+        rows = []
+    lines = ["Разные источники по дням; общий объём и его стоимость не складываются."]
     for row in rows:
-        if isinstance(row, dict):
-            scope = _GAS_SCOPES.get(str(row.get("scope")), "охват неизвестен")
-            amount = _volume_and_cost(row.get("volume_m3"), row.get("cost"))
-            lines.append(f"{scope.capitalize()} · дней: {row.get('days')} · {amount}")
+        if not isinstance(row, dict):
+            continue
+        scope = _GAS_SCOPES.get(str(row.get("scope")), "охват неизвестен")
+        days = row.get("days")
+        day_count = (
+            f"{days:g}" if isinstance(days, (int, float)) and not isinstance(days, bool)
+            and math.isfinite(days) and days >= 0 else "неизвестно"
+        )
+        volume = row.get("volume_m3")
+        amount = (
+            _volume_and_cost(volume, row.get("cost"))
+            if isinstance(volume, (int, float)) and not isinstance(volume, bool)
+            and math.isfinite(volume) and volume >= 0 else "Нет данных"
+        )
+        lines.append(f"{scope.capitalize()} · дней: {day_count} · {amount}")
     return lines
+
+
+def selected_gas_total_lines(total: dict[str, Any], *, from_months: bool = False) -> list[str]:
+    """Describe the evidence quality of a sum of saved gas values."""
+    volume = total.get("volume_m3")
+    included = total.get("included_days")
+    expected = total.get("expected_days")
+    def valid_days(value: Any) -> TypeGuard[float]:
+        return (
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0
+        )
+    if not valid_days(volume):
+        return []
+    day_label = (
+        f"{included:g}/{expected:g} дней"
+        if valid_days(included) and valid_days(expected) else "число дней неизвестно"
+    )
+    lines = [] if from_months else [f"Сумма дневных значений: {_gas_value(volume, 'м³')}."]
+    lines.append(f"Учтено {day_label}.")
+    accuracy = total.get("accuracy")
+    if isinstance(accuracy, dict):
+        counts = []
+        for key, label in (
+            ("measured_days", "измерено"), ("estimated_days", "оценено"),
+            ("extrapolated_days", "экстраполировано"), ("partial_days", "частично"),
+        ):
+            value = accuracy.get(key)
+            if valid_days(value) and value:
+                counts.append(f"{label}: {value:g}")
+        coverage = accuracy.get("telemetry_coverage_pct")
+        if valid_days(coverage):
+            counts.append(f"покрытие телеметрии: {_gas_value(coverage, '%')}")
+        if counts:
+            lines.append("Качество данных — " + "; ".join(counts) + ".")
+        validations = accuracy.get("model_validation")
+        if isinstance(validations, list):
+            for validation in validations:
+                if not isinstance(validation, dict):
+                    continue
+                days = validation.get("estimated_days")
+                intervals = validation.get("heldout_interval_count")
+                error = validation.get("relative_error_pct")
+                if (
+                    valid_days(days) and days > 0 and valid_days(intervals) and intervals > 0
+                    and isinstance(error, (int, float)) and not isinstance(error, bool)
+                    and math.isfinite(error) and error >= 0
+                ):
+                    lines.append(
+                        "Ошибка модели на "
+                        f"{intervals:g} проверочных интервалах — {_gas_value(error, '%')} "
+                        f"(использована за {days:g} дн.)."
+                    )
+        lower, upper = accuracy.get("lower_m3"), accuracy.get("upper_m3")
+        if (
+            valid_days(lower) and valid_days(upper)
+            and lower <= volume <= upper
+        ):
+            span = f"{_gas_value(lower, 'м³')} — {_gas_value(upper, 'м³')}"
+            if from_months:
+                lines.append(f"Сумма сохранённых расчётных границ по месяцам и краям сезона — {span}.")
+            else:
+                lines.append(f"Сумма границ дневных оценок: {span}; это не вероятностный интервал.")
+    scopes = total.get("scope_totals")
+    if isinstance(scopes, list) and scopes:
+        parts = []
+        for row in scopes:
+            if not isinstance(row, dict):
+                continue
+            label = _GAS_SCOPES.get(str(row.get("scope")), "охват неизвестен")
+            days = row.get("days")
+            if valid_days(days):
+                parts.append(f"{label}: {days:g} дн.")
+        if parts:
+            note = "Состав: " + "; ".join(parts)
+            if isinstance(accuracy, dict) and accuracy.get("mixed_scopes"):
+                note += " (охват источников различается; возможен бытовой газ)."
+            else:
+                note += "."
+            lines.append(note)
+    return lines
+
+
+def selected_season_gas_total(report: Report) -> dict[str, Any] | None:
+    if report.kind != "seasonal":
+        return None
+    gas = report.context.get("gas")
+    if isinstance(gas, dict):
+        if _gas_from_months(gas):
+            return None
+        aggregation = gas.get("aggregation")
+        selected = aggregation.get("selected_total") if isinstance(aggregation, dict) else None
+        if isinstance(selected, dict):
+            return {str(key): value for key, value in selected.items()}
+    overview = report.context.get("seasonal_overview")
+    selected = overview.get("gas_selected_total") if isinstance(overview, dict) else None
+    if isinstance(selected, dict):
+        return {str(key): value for key, value in selected.items()}
+    return None
 
 
 def gas_period_card(report: Report) -> str:
@@ -415,34 +530,61 @@ def gas_period_card(report: Report) -> str:
     if not isinstance(gas, dict):
         gas = {}
     status = str(gas.get("status") or "unknown")
+    from_months = _gas_from_months(gas)
+    selected_total = selected_season_gas_total(report)
+    selected_volume = selected_total.get("volume_m3") if selected_total else None
+    selected_valid = (
+        isinstance(selected_volume, (int, float)) and not isinstance(selected_volume, bool)
+        and math.isfinite(selected_volume) and selected_volume >= 0
+    )
     status_labels = {
         "unknown": "нет данных", "measured": "измерено", "estimated": "оценено",
         "extrapolated": "экстраполировано", "partial": "сумма известных дней",
     }
-    status_label = status_labels.get(status, "нет данных")
-    volume = (
+    mixed_scope = gas.get("scope") == "mixed" and not from_months
+    status_label = (
+        "сумма выбранных дневных значений" if selected_valid else
+        "разные источники по дням" if mixed_scope else status_labels.get(status, "нет данных")
+    )
+    volume = _gas_value(selected_volume, "м³") if selected_valid else "Разные источники" if mixed_scope else (
         _volume_and_cost(gas.get("volume_m3"), gas.get("cost"))
         if status != "unknown" else "Нет данных"
     )
     bounds = []
     lower, upper = gas.get("lower_m3"), gas.get("upper_m3")
-    if isinstance(lower, (int, float)) and not isinstance(lower, bool):
+    if not selected_valid and isinstance(lower, (int, float)) and not isinstance(lower, bool):
         bounds.append(f"от {_gas_value(lower, 'м³')}")
-    if isinstance(upper, (int, float)) and not isinstance(upper, bool):
+    if not selected_valid and isinstance(upper, (int, float)) and not isinstance(upper, bool):
         bounds.append(f"до {_gas_value(upper, 'м³')}")
-    volume_label = "Расход за дни с оценкой" if status == "partial" else "Расход газа за период"
+    volume_label = (
+        "Сумма дневных значений" if selected_valid else
+        "Расход по отдельным источникам" if mixed_scope else
+        "Расход за дни с оценкой" if status == "partial" else "Расход газа за период"
+    )
     details: list[str] = [f"{volume_label}: {volume}", f"Статус: {status_label}"]
-    if bounds:
+    monthly_evidence: list[str] = []
+    if from_months:
+        details.append("Суммы расхода, стоимости и распределения взяты из сохранённых данных по месяцам.")
+        overview = report.context.get("seasonal_overview")
+        if isinstance(overview, dict) and overview.get("algorithm_version") == "seasonal-overview-v2":
+            summary = overview.get("gas_selected_total")
+            if isinstance(summary, dict):
+                monthly_evidence = selected_gas_total_lines(summary, from_months=True)
+                details.extend(monthly_evidence)
+    if bounds and not monthly_evidence:
         details.append("Диапазон: " + " — ".join(bounds))
     if status == "unknown" and isinstance(gas.get("observed_volume_m3"), (int, float)):
         details.append("Оценка только наблюдаемой части: " + _gas_value(gas["observed_volume_m3"], "м³"))
     details.extend(validation_lines(gas))
-    details.extend(gas_scope_totals(gas))
+    if selected_total and selected_valid:
+        details.extend(selected_gas_total_lines(selected_total)[1:])
+    else:
+        details.extend(gas_scope_totals(gas))
     coverage = gas.get("coverage_pct")
-    if isinstance(coverage, (int, float)) and not isinstance(coverage, bool):
+    if not monthly_evidence and isinstance(coverage, (int, float)) and not isinstance(coverage, bool):
         details.append(f"Покрытие: {_gas_value(coverage, '%')}")
     observed_days = gas.get("observed_days")
-    if isinstance(observed_days, (int, float)) and not isinstance(observed_days, bool):
+    if not monthly_evidence and isinstance(observed_days, (int, float)) and not isinstance(observed_days, bool):
         details.append(f"Знаменатель: {observed_days:g} календарных суток обработанной части периода")
     for key, cost_key, label, unit in (
         ("average_daily_m3", "average_daily_cost", "Среднее за сутки", "м³/сутки"),
@@ -456,6 +598,8 @@ def gas_period_card(report: Report) -> str:
     if gas.get("complete") is False:
         details.append("Период неполный.")
     for key in ("source", "uncertainty_method"):
+        if from_months and (key == "source" or monthly_evidence):
+            continue
         if gas.get(key):
             details.append(str(gas[key]))
     version = gas.get("model_version")
@@ -497,7 +641,8 @@ def gas_period_card(report: Report) -> str:
         '<details class="metric-group gas-period-card"><summary id="gas-period-title">Газ</summary>'
         f'<p class="gas-period-details">{esc(" · ".join(details))}</p>'
         + purpose_details
-        + "".join(f'<p class="gas-cost-note">{esc(line)}</p>' for line in gas_cost_lines(gas.get("cost")))
+        + "".join(f'<p class="gas-cost-note">{esc(line)}</p>'
+                 for line in gas_cost_lines(None if mixed_scope or selected_valid else gas.get("cost")))
         + interval_details
         + debug(gas, "Расход газа / происхождение")
         + "</details>"
@@ -689,38 +834,57 @@ def kpis(report: Report) -> str:
                if subtitle else "")
             + "</div>" for index, (label, value, subtitle) in enumerate(values)
         )
-        + gas_distribution_card(gas)
+        + gas_distribution_card(gas, selected_total=selected_season_gas_total(report))
         + reliability(report)
         + "</section>"
     )
 
 
-def gas_distribution_card(gas: dict[str, Any]) -> str:
+def gas_distribution_card(gas: dict[str, Any], *, selected_total: dict[str, Any] | None = None) -> str:
     """Show purpose allocation only when every part has a real model denominator."""
     status = str(gas.get("status") or "unknown")
-    meter_volume = (
-        _gas_value(gas.get("volume_m3"), "м³")
-        if status != "unknown" else "Нет данных"
+    from_months = _gas_from_months(gas)
+    mixed_scope = gas.get("scope") == "mixed" and not from_months
+    if from_months:
+        selected_total = None
+    selected_volume = selected_total.get("volume_m3") if selected_total else None
+    selected_valid = (
+        isinstance(selected_volume, (int, float)) and not isinstance(selected_volume, bool)
+        and math.isfinite(selected_volume) and selected_volume >= 0
+    )
+    meter_volume = _gas_value(selected_volume, "м³") if selected_valid else (
+        "Разные источники" if mixed_scope else
+        _gas_value(gas.get("volume_m3"), "м³") if status != "unknown" else "Нет данных"
     )
     split = gas.get("purpose_split")
-    validation_label = "по счётчику" if status == "measured" else validation_summary(gas)
+    validation_label = (
+        "сумма дневных значений" if selected_valid else
+        "разные источники по дням" if mixed_scope else
+        "по счётчику" if status == "measured" else validation_summary(gas)
+    )
     validation_tooltip = (
+        "Сумма сохранённых дневных значений. Качество и состав охвата указаны в подробностях."
+        if selected_valid else
+        "Дневные суммы имеют разный охват. Они показаны отдельно без общего итога."
+        if mixed_scope else
         "Объём измерен счётчиком за весь интервал между показаниями. "
         "Проверка модели приведена в подробностях о газе."
         if status == "measured" else VALIDATION_NOTE
     )
-    if isinstance(gas.get("aggregation"), dict):
+    if isinstance(gas.get("aggregation"), dict) and not mixed_scope and not selected_valid:
         validation_label = validation_summary(gas)
         validation_tooltip = "Сумма сохранённых дневных оценок. Дни без оценки указаны как пропуски."
-    money = _cost_value(gas.get("cost")) if status != "unknown" else None
+    money = _cost_value(gas.get("cost")) if status != "unknown" and not mixed_scope and not selected_valid else None
     money_html = (
         f'<span class="gas-kpi-value gas-kpi-money">· {esc(money)}</span>'
         if money and money != "Стоимость неизвестна" else ""
     )
+    reliability_badge = (
+        f' <span class="gas-reliability" title="{esc(validation_tooltip)}">({esc(validation_label)})</span>'
+        if not from_months else ""
+    )
     heading = (
-        '<div class="gas-kpi-total"><span>Расход газа '
-        f'<span class="gas-reliability" title="{esc(validation_tooltip)}">'
-        f'({esc(validation_label)})</span></span>'
+        f'<div class="gas-kpi-total"><span>Расход газа{reliability_badge}</span>'
         f'<strong><span class="gas-kpi-value">{esc(meter_volume)}</span>'
         + (f' {money_html}' if money_html else '')
         + '</strong></div>'
@@ -732,8 +896,20 @@ def gas_distribution_card(gas: dict[str, Any]) -> str:
             '</section>'
         )
 
+    scope_lines = [] if selected_valid else gas_scope_totals(gas)
+
+    def scope_summary() -> str:
+        if not scope_lines:
+            return ""
+        return ('<div class="gas-scope-totals"><p>' + esc(scope_lines[0]) + '</p><ul>'
+                + "".join(f"<li>{esc(line)}</li>" for line in scope_lines[1:])
+                + "</ul></div>")
+
+    if mixed_scope and selected_valid:
+        return render(scope_summary())
+
     if not isinstance(split, dict):
-        return render()
+        return render(scope_summary())
 
     def valid(value: Any) -> TypeGuard[float]:
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
@@ -749,14 +925,14 @@ def gas_distribution_card(gas: dict[str, Any]) -> str:
         values[key] = item.get("volume_m3") if isinstance(item, dict) else None
     if valid(total) and total == 0:
         return render(
-            '<p class="gas-distribution-unavailable">Распределение по модели: 0,00 м³</p>'
+            scope_summary() + '<p class="gas-distribution-unavailable">Распределение по модели: 0,00 м³</p>'
         )
     if not (
         split.get("status") in {"estimated", "measured", "extrapolated"}
         and valid(total) and total > 0 and valid(gap) and all(valid(value) for value in values.values())
     ):
         return render(
-            '<p class="gas-distribution-unavailable">Распределение по модели: Нет данных</p>'
+            scope_summary() + '<p class="gas-distribution-unavailable">Распределение по модели: Нет данных</p>'
         )
 
     heating, dhw, purpose_unknown = values["heating"], values["dhw"], values["purpose_unknown"]
@@ -782,7 +958,7 @@ def gas_distribution_card(gas: dict[str, Any]) -> str:
     model_label = "Распределение расхода"
     aria_label = f"{aria}. Знаменатель: {_gas_value(denominator, 'м³')} по модели."
     return render(
-        '<div class="gas-distribution">'
+        scope_summary() + '<div class="gas-distribution">'
         f'<span class="gas-distribution-label">{esc(model_label)}</span>'
         f'<div class="gas-distribution-bar" role="img" aria-label="{esc(aria_label)}">{bars}</div>'
         f'<div class="gas-distribution-legend">{legend}</div></div>'

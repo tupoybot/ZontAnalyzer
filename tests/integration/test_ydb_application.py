@@ -4,7 +4,143 @@ from pathlib import Path
 import pytest
 
 from tests.ydb_support import make_database
+from zont_analyzer.adapters.ydb import application
 from zont_analyzer.domain import TelemetryPoint
+
+
+@pytest.mark.ydb
+def test_adaptive_samples_preserve_rows_and_period_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = make_database(tmp_path)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    step = timedelta(minutes=3)
+    end = start + 16 * step
+    offsets = [offset * step for offset in range(-1, 17)]
+    for boundary in (3, 13):
+        offsets.extend(boundary * step + timedelta(seconds=offset) for offset in (1, 2))
+    points = [
+        TelemetryPoint(
+            device_id="fixture", source_type="history", entity_id="room", metric_key="temperature",
+            timestamp_utc=start + offset,
+            value_num=None if index % 3 == 1 else float(index),
+            value_text=str(index) if index % 3 == 1 else None,
+            quality="invalid" if index in {3, 10} else "valid",
+        )
+        for index, offset in enumerate(sorted(offsets), start=-1)
+    ]
+    other_series = points[0].model_copy(update={"entity_id": "other", "timestamp_utc": start})
+    db.telemetry.write_window(
+        device_id="fixture", data_type="history", start=points[0].timestamp_utc,
+        end=end + timedelta(seconds=1), points=[*reversed(points), other_series],
+    )
+    series_id = next(item["id"] for item in db.list_series() if item["entity_id"] == "room")
+    expected = db.telemetry.read_samples(series_id, start, end)
+    assert [
+        (row["timestamp_utc"], row["value_num"], row["value_text"], row["quality"])
+        for row in expected
+    ] == [
+        (int(point.timestamp_utc.timestamp()), point.value_num, point.value_text, point.quality)
+        for point in points[1:-1]
+    ]
+
+    read_samples, read_table = db.telemetry.read_samples, db.storage.read_table
+    calls: list[str] = []
+    stream_limits: list[int] = []
+
+    def track_sql(*args, **kwargs):
+        calls.append("sql")
+        return read_samples(*args, **kwargs)
+
+    def track_stream(*args, **kwargs):
+        calls.append("stream")
+        stream_limits.append(kwargs["row_limit"])
+        return read_table(*args, **kwargs)
+
+    monkeypatch.setattr(db.telemetry, "read_samples", track_sql)
+    monkeypatch.setattr(db.storage, "read_table", track_stream)
+    monkeypatch.setattr(application, "SAMPLE_QUERY_FIRST_PAGE", 3)
+    monkeypatch.setattr(application, "SAMPLE_QUERY_TAIL_SECONDS", 4)
+    monkeypatch.setattr(application, "SAMPLE_READ_TABLE_PAGE", 4)
+    assert list(db._samples(series_id, start, start + 3 * step)) == expected[:3]
+    assert list(db._samples(series_id, end + step, end + 2 * step)) == []
+    assert list(db._samples(series_id, end, end)) == []
+    assert "stream" not in calls
+    calls.clear()
+    with monkeypatch.context() as sql_only:
+        sql_only.setattr(application, "SAMPLE_QUERY_FIRST_PAGE", len(expected))
+        fingerprint = db.period_data_revision(start, end)
+        assert calls and "stream" not in calls
+
+    # Comparing all rows in order catches loss and duplication at the
+    # SQL handoff as well as boundaries between stream pages.
+    calls.clear()
+    assert list(db._samples(series_id, start, end)) == expected
+    assert calls[:1] == ["sql"] and calls.count("stream") >= 2
+    assert all(0 < limit <= 4 for limit in stream_limits)
+    calls.clear()
+    tail_end = start + 3 * step + timedelta(seconds=3)
+    assert list(db._samples(series_id, start, tail_end)) == expected[:6]
+    assert calls == ["sql", "sql"]
+    calls.clear()
+    tail_end = start + 13 * step + timedelta(seconds=3)
+    assert list(db._samples(series_id, start, tail_end)) == expected[:-2]
+    assert calls[:1] == ["sql"] and calls[-1:] == ["sql"] and "stream" in calls
+    calls.clear()
+    db.set_app_meta("telemetry-day:2026-01-01", "force-fingerprint-cache-miss")
+    assert db.period_data_revision(start, end) == fingerprint
+    assert "stream" in calls
+
+
+@pytest.mark.ydb
+@pytest.mark.parametrize("dense_tail", [False, True])
+def test_density_probe_finishes_sparse_tail_and_continues_on_underestimate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dense_tail: bool,
+) -> None:
+    db = make_database(tmp_path)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(seconds=61)
+    suffix = list(range(31, 43)) if dense_tail else [51]
+    offsets = [0, 10, 20, 30, *suffix]
+    points = [
+        TelemetryPoint(
+            device_id="fixture", source_type="history", entity_id="room", metric_key="temperature",
+            timestamp_utc=start + timedelta(seconds=offset), value_num=float(offset),
+        )
+        for offset in [-1, *offsets, 61]
+    ]
+    db.telemetry.write_window(
+        device_id="fixture", data_type="history", start=points[0].timestamp_utc,
+        end=end + timedelta(seconds=1), points=points,
+    )
+    series_id = db.list_series()[0]["id"]
+    read_samples, read_table = db.telemetry.read_samples, db.storage.read_table
+    reads: list[tuple[str, int]] = []
+
+    def track_sql(*args, **kwargs):
+        reads.append(("sql", kwargs["limit"]))
+        return read_samples(*args, **kwargs)
+
+    def track_stream(*args, **kwargs):
+        reads.append(("stream", kwargs["row_limit"]))
+        return read_table(*args, **kwargs)
+
+    monkeypatch.setattr(db.telemetry, "read_samples", track_sql)
+    monkeypatch.setattr(db.storage, "read_table", track_stream)
+    monkeypatch.setattr(application, "SAMPLE_QUERY_FIRST_PAGE", 3)
+    monkeypatch.setattr(application, "SAMPLE_QUERY_TAIL_SECONDS", 4)
+    monkeypatch.setattr(application, "SAMPLE_READ_TABLE_PAGE", 4)
+    assert db.fetch_samples(series_id, start, end) == [
+        (start + timedelta(seconds=offset), float(offset)) for offset in offsets
+    ]
+    # The prefix and requested time range are identical in both cases.
+    # If the bounded probe fills up, the denser-than-expected suffix must continue.
+    assert reads[:2] == [("sql", 4), ("sql", 4)]
+    assert all(0 < limit <= 4 for _, limit in reads)
+    if dense_tail:
+        assert reads[2][0] == "stream"
+    else:
+        assert len(reads) == 2
 
 
 @pytest.mark.ydb

@@ -1,6 +1,8 @@
 """Shared standalone report design tokens and progressive disclosure controls."""
 STYLE = r"""
-:root{--page:#f3f5f4;
+:root{color-scheme:light;
+--on-accent:#fff;
+--page:#f3f5f4;
 --surface:#fff;
 --elevated:#f8faf9;
 --text:#192d2b;
@@ -13,13 +15,48 @@ STYLE = r"""
 --danger:#a13832;
 --info:#326783}
 
+@media screen and (prefers-color-scheme:dark){
+:root{color-scheme:dark;
+--page:#111816;
+--surface:#192320;
+--elevated:#212e2a;
+--text:#e4ede9;
+--secondary:#b3c8bf;
+--muted:#9bb2a8;
+--border:#425850;
+--accent:#70d9ba;
+--on-accent:#10241e;
+--success:#75dca1;
+--warning:#f2c469;
+--danger:#ff918b;
+--info:#83c9f5;
+--plot:#131e1b;
+--grid:#354943;
+--gas-heat:#f3a268;
+--gas-dhw:#53c6d6;
+--chart-unknown:#afbac9;
+--chart-room:#63c5ff;
+--chart-target:#c5a1ff;
+--chart-outdoor:#67dfa9;
+--chart-flow:#ff906b;
+--chart-flow-target:#f4ce60;
+--chart-return:#97abea;
+--chart-water:#ff8cca;
+--chart-heating:#ffae56;
+--chart-dhw:#53baff;
+--chart-request:#94bddf;
+--chart-missing:#8998a9;
+--chart-burner:#ff9652;
+}
+}
+
 .gas-daily{min-width:0}
 .gas-daily-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--elevated)}
 .gas-daily-scroll svg{display:block;width:auto;min-width:680px;max-width:none}
 .gas-daily-scroll text{font:12px system-ui,sans-serif;fill:var(--secondary)}
 .gas-grid{stroke:var(--border);stroke-width:1}
-.gas-day-measured{fill:#26704c;background:#26704c}
-.gas-day-estimated{fill:#326783;background:#326783}
+.gas-day-measured{fill:var(--success);background:var(--success)}
+.gas-day-estimated{fill:var(--info);background:var(--info)}
 .gas-day-bar:hover{opacity:.75}
 .gas-daily-legend{display:flex;flex-wrap:wrap;gap:18px;margin:12px 0;font-size:13px;color:var(--secondary)}
 .gas-daily-legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}
@@ -124,11 +161,16 @@ overflow-wrap:normal}
 .gas-kpi-total .gas-reliability{display:inline}
 .gas-distribution-bar{display:flex;height:12px;overflow:hidden;border-radius:6px;
 background:var(--elevated);margin:8px 0}
-.gas-bar-heat{background:#b36332}.gas-bar-dhw{background:#227d8c}.gas-bar-unknown{background:#9aa8aa}
+.gas-bar-heat{background:var(--gas-heat, #b36332)}
+.gas-bar-dhw{background:var(--gas-dhw, #227d8c)}
+.gas-bar-unknown{background:#9aa8aa}
 .gas-distribution-legend{display:flex;gap:8px 20px;flex-wrap:wrap;font-size:12px;color:var(--secondary)}
 .gas-distribution-legend span{display:flex;align-items:center;gap:5px;min-width:0}
 .gas-distribution-legend b{color:var(--text);font-weight:600;white-space:nowrap}
-.gas-swatch{display:inline-block;width:8px;height:8px;border-radius:3px;flex:none}.gas-swatch-heat{background:#b36332}.gas-swatch-dhw{background:#227d8c}.gas-swatch-unknown{background:#9aa8aa}
+.gas-swatch{display:inline-block;width:8px;height:8px;border-radius:3px;flex:none}
+.gas-swatch-heat{background:var(--gas-heat, #b36332)}
+.gas-swatch-dhw{background:var(--gas-dhw, #227d8c)}
+.gas-swatch-unknown{background:#9aa8aa}
 .gas-distribution-note:empty{display:none}.gas-distribution-unavailable{margin:0;color:var(--secondary);font-size:12px}
 .kpi-uptime-row{grid-column:1/-1;display:flex;gap:10px 24px;flex-wrap:wrap;
 padding:13px 18px;background:var(--elevated);border-bottom:0;font-size:12px;color:var(--secondary)}
@@ -287,7 +329,7 @@ align-items:center}
 gap:5px;
 align-items:center}
 .archive-period-tabs button[aria-selected=true]{background:var(--accent);
-color:white;
+color:var(--on-accent);
 border-color:var(--accent)}
 .archive-picker{flex-basis:100%;
 background:var(--surface);
@@ -310,7 +352,7 @@ font-size:14px}
 .archive-day.available{background:var(--elevated);
 border-radius:5px}
 .archive-day.selected{background:var(--accent);
-color:white}
+color:var(--on-accent)}
 .archive-day.unavailable{color:var(--muted)}
 .archive-status:empty{display:none}
 .archive-month-label{min-width:160px;
@@ -327,7 +369,7 @@ font-size:13px}
 left:-10000px}
 .skip-link:focus{left:20px;
 top:12px;
-background:white;
+background:var(--surface);
 padding:12px;
 z-index:10}
 

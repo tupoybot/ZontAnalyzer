@@ -1,7 +1,7 @@
 """Create a deliberately sparse, complete archive for the browser E2E test."""
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +106,38 @@ season_report.quality = QualityResult(
     score=.9, coverage_pct=99, max_gap_seconds=60, stuck_pct=0, implausible_jumps=0, sample_count=100,
 )
 season_report.metrics = [MetricValue(id="room", name="mean_temperature_c", value=22.3, unit="°C")]
+season_report.ai_used = True
+season_report.summary = ("Синтетический вывод ИИ за сезон. Осень стала теплее, но смена источника "
+                         "ограничивает сравнение средней температуры дома.")
+season_cost = {"status": "available", "amounts": [{"currency": "RUB", "amount": "233.01"}]}
+season_report.context["gas"] = {
+    "algorithm_version": "gas-season-monthly-v1", "status": "estimated", "scope": "boiler",
+    "volume_m3": 22.9, "cost": season_cost,
+    "purpose_split": {
+        "status": "estimated", "total_modelled_m3": 22.9, "unallocated_m3": 0,
+        "components": {"heating": {"volume_m3": 16.4}, "dhw": {"volume_m3": 6.2},
+                       "purpose_unknown": {"volume_m3": .3}},
+    },
+}
+season_days = {
+    date(2026, 9, 1): {"room_c": 22.0, "room_segment": 0, "outdoor_c": 11.0, "outdoor_segment": 0},
+    date(2026, 9, 2): {"room_c": 22.3, "room_segment": 0, "target_c": 21.0, "target_segment": 0},
+    date(2026, 9, 4): {"room_c": 21.1, "room_segment": 0},
+    date(2026, 9, 5): {"room_c": 19.9, "room_segment": 1},
+    date(2026, 10, 2): {"outdoor_c": 5.2, "outdoor_segment": 0},
+}
+season_dates = [date(2026, 9, 1) + timedelta(days=offset) for offset in range(61)]
+season_report.context["seasonal_overview"] = {
+    "timezone": "UTC", "expected_days": 61, "included_days": 5,
+    "days": [{"day": day.isoformat(), "included": day in season_days, **season_days.get(day, {})}
+             for day in season_dates],
+    "months": [
+        {"month": "2026-09", "expected_days": 30, "included_days": 4, "room_mixed_sources": True,
+         "outdoor_c": 11, "outdoor_coverage_pct": 22, "gas_volume_m3": 22.9, "gas_cost": season_cost},
+        {"month": "2026-10", "expected_days": 31, "included_days": 1, "outdoor_c": 5.2,
+         "heating_flame_hours": 4.1, "heating_days": 1},
+    ],
+}
 interval = TimeInterval(started_at=season_report.period_start, ended_at=season_report.period_end,
                         timezone=season_report.timezone)
 season_report.observed_patterns = [ObservedPattern(

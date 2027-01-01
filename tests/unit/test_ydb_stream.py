@@ -60,9 +60,10 @@ def test_read_table_retries_partial_stream_without_leaking_rows_or_sessions(monk
     db.driver.table_client.session.return_value = session
 
     assert db.read_table("telemetry_samples", columns=["timestamp_utc"],
-                         key_range=None, consume=list) == [1, 2, 3]
+                         key_range=None, consume=list, row_limit=3) == [1, 2, 3]
     assert first.cancelled and second.cancelled
     assert session.delete.call_count == 2
+    assert [call.kwargs["row_limit"] for call in session.read_table.call_args_list] == [3, 3]
 
 
 def test_read_table_consumer_failure_cancels_stream_and_releases_session() -> None:

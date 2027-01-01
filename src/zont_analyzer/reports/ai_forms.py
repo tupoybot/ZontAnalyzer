@@ -48,7 +48,7 @@ def render_ai_forms(owner_data: dict[str, Any] | None = None) -> str:
 </div></div>
 </details>
 <style>
-.owner-ai .owner-fields{{margin-top:.7rem}}.owner-ai h3{{margin-bottom:.35rem}}.owner-ai-review{{margin-top:1rem;padding:.7rem;border:1px solid #dfe5eb;border-radius:.45rem;background:#fff}}.owner-ai-review [data-ai-review-links] a{{overflow-wrap:anywhere}}.owner-ai-review button[disabled]{{opacity:.55;cursor:wait}}
+.owner-ai .owner-fields{{margin-top:.7rem}}.owner-ai h3{{margin-bottom:.35rem}}.owner-ai-review{{margin-top:1rem;padding:.7rem;border:1px solid var(--border);border-radius:.45rem;background:var(--surface)}}.owner-ai-review [data-ai-review-links] a{{overflow-wrap:anywhere}}.owner-ai-review button[disabled]{{opacity:.55;cursor:wait}}
 </style>
 <script>
 (() => {{

@@ -373,10 +373,15 @@ class ReportRepository:
 
         return self.db.transaction(read)
 
-    def replace_context(self, original: Report, refreshed: Report, history_key: str, history_value: str) -> bool:
+    def replace_context(
+        self, original: Report, refreshed: Report,
+        history_key: str | None = None, history_value: str | None = None,
+    ) -> bool:
         """Compare-and-set derived context without changing feedback or delivery state."""
         if original.model_copy(update={"context": refreshed.context}) != refreshed:
             raise ValueError("context refresh may only change report context")
+        if (history_key is None) != (history_value is None):
+            raise ValueError("history key and value must be provided together")
 
         def write(tx: Transaction) -> bool:
             rows = tx.execute(_REPORT_BY_ID, {"$id": original.id})[0].rows
@@ -388,11 +393,12 @@ class ReportRepository:
                 return False
             if original.context == refreshed.context:
                 return True
-            tx.execute(
-                "DECLARE $key AS Utf8; DECLARE $value AS Utf8; "
-                "UPSERT INTO app_meta (key,value) VALUES ($key,$value);",
-                {"$key": history_key, "$value": history_value},
-            )
+            if history_key is not None and history_value is not None:
+                tx.execute(
+                    "DECLARE $key AS Utf8; DECLARE $value AS Utf8; "
+                    "UPSERT INTO app_meta (key,value) VALUES ($key,$value);",
+                    {"$key": history_key, "$value": history_value},
+                )
             payload["report"] = refreshed.model_dump(mode="json")
             tx.execute(_PUT_REPORT, {
                 "$kind": row["kind"], "$start": row["period_start"], "$end": row["period_end"],

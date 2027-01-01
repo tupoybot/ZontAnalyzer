@@ -125,7 +125,7 @@ class PublicationRepository:
                 "WHERE dirty>$after ORDER BY dirty,queued_at,href LIMIT $limit;",
                 {"$after": after, "$limit": _limit(limit)},
             )[0].rows
-            if any(not after < int(row["dirty"]) <= 31 for row in rows):
+            if any(not after < int(row["dirty"]) <= 63 for row in rows):
                 raise ValueError("invalid publication dirty flags")
             add(rows)
             if len(rows) < limit:

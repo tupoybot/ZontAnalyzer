@@ -36,6 +36,7 @@ from zont_analyzer.analytics.series_semantics import is_setpoint_series
 from zont_analyzer.application.gas_aggregation import CALENDAR_GAS_KINDS, reprice_aggregate
 from zont_analyzer.application.gas_aggregation import VERSION as AGGREGATION_VERSION
 from zont_analyzer.application.owner_context import OwnerContextStore
+from zont_analyzer.application.seasonal_overview import SEASONAL_GAS_VERSION
 from zont_analyzer.config import AppConfig
 from zont_analyzer.domain import Report
 
@@ -1066,7 +1067,7 @@ class GasService:
         """Reprice canonical money only, preserving gas volume, models and AI."""
         result = report.model_copy(deep=True)
         gas = result.context.get('gas')
-        if isinstance(gas, dict):
+        if isinstance(gas, dict) and gas.get("algorithm_version") != SEASONAL_GAS_VERSION:
             self._refresh_gas_costs(gas, result.period_start, result.period_end)
         self._refresh_savings_costs(result.context.get('gas_savings'))
         self.add_saved_comparison_costs(result, reprice=True)

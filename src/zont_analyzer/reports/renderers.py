@@ -4,7 +4,7 @@ import html
 import json
 import re
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -966,6 +966,8 @@ def _display_observations(report: Report) -> list[ObservedPattern]:
 
 
 def render_text(report: Report, *, current_comfort_band_c: float | None = None) -> str:
+    from .presentation import selected_gas_total_lines, selected_season_gas_total
+
     report = normalize_report_for_display(report)
     report = report.model_copy(update={
         "observed_patterns": _display_observations(report),
@@ -997,11 +999,19 @@ def render_text(report: Report, *, current_comfort_band_c: float | None = None) 
         status = str(gas.get("status") or "unknown")
         labels = {"unknown": "нет данных", "measured": "измерено", "estimated": "оценено",
                   "extrapolated": "экстраполировано", "partial": "сумма известных дней"}
-        lines.append(
-            f"Расход газа за период: "
-            f"{_volume_and_cost(gas.get('volume_m3'), gas.get('cost')) if status != 'unknown' else 'Нет данных'} "
-            f"({labels.get(status, 'нет данных')})"
-        )
+        total = selected_season_gas_total(report)
+        selected = selected_gas_total_lines(total) if total is not None else []
+        scope_totals = gas_scope_totals(gas)
+        if selected:
+            lines.extend([f"Расход газа за период: {selected[0]}", *selected[1:]])
+        elif scope_totals:
+            lines.extend(scope_totals)
+        else:
+            lines.append(
+                f"Расход газа за период: "
+                f"{_volume_and_cost(gas.get('volume_m3'), gas.get('cost')) if status != 'unknown' else 'Нет данных'} "
+                f"({labels.get(status, 'нет данных')})"
+            )
         for key, cost_key, label, unit in (
             ("average_daily_m3", "average_daily_cost", "Среднее за наблюдаемый день", "м³/сутки"),
             ("average_weekly_m3", "average_weekly_cost", "Среднее за наблюдаемую неделю", "м³/неделю"),
@@ -1010,9 +1020,11 @@ def render_text(report: Report, *, current_comfort_band_c: float | None = None) 
                 lines.append(f"{label}: {_volume_and_cost(gas[key], gas.get(cost_key), unit)}")
         lines.extend(f"{label}: {value}" for label, value in burner_usage_rows(report))
         lines.extend(validation_lines(gas))
-        lines.extend(gas_scope_totals(gas))
-        lines.append(f"Диапазон: {_gas_value(gas.get('lower_m3'), 'м³')} — "
-                     f"{_gas_value(gas.get('upper_m3'), 'м³')}; покрытие {_gas_value(gas.get('coverage_pct'), '%')}")
+        if not selected:
+            lines.append(
+                f"Диапазон: {_gas_value(gas.get('lower_m3'), 'м³')} — "
+                f"{_gas_value(gas.get('upper_m3'), 'м³')}; покрытие {_gas_value(gas.get('coverage_pct'), '%')}"
+            )
         if gas.get("model_version"):
             lines.append(f"Версия расчёта: {gas['model_version']}")
         lines.append(str(gas.get('source', '')))
@@ -1231,6 +1243,7 @@ def render_html(
     from . import presentation as ui
     from .charts import render_charts
     from .charts.gas import render_daily_gas
+    from .season_overview import SEASON_STYLE, render_season_months, render_season_summary, render_season_temperature
     from .theme import SCRIPT, STYLE
 
     canonical_report = report
@@ -1256,6 +1269,10 @@ def render_html(
 
     regeneration = render_regeneration(report, feedback_api_base_url)
     seasonal = report.kind == "seasonal"
+    hero = render_season_summary(report) if seasonal else ui.hero(report)
+    climate_chart = (render_season_temperature(report, chart_data) if seasonal
+                     else render_charts(report, chart_data, panel_ids=("climate",)))
+    season_months = render_season_months(report) if seasonal else ""
     period_context = render_period_context(report, include_comparisons=not seasonal)
     season_comparisons = render_season_comparisons(report) if seasonal else ""
     gas_cost_comparisons = ui.gas_cost_comparisons_section(report)
@@ -1511,7 +1528,10 @@ def render_html(
     api_base = html.escape(feedback_api_base_url.rstrip("/"), quote=True)
     latest_href = html.escape(latest_report_href, quote=True)
     period_date = report.period_start.astimezone(ZoneInfo(report.timezone)).strftime('%d.%m.%Y')
-    period_end_date = report.period_end.astimezone(ZoneInfo(report.timezone)).strftime('%d.%m.%Y')
+    display_end = report.period_end
+    if seasonal and display_end > report.period_start:
+        display_end -= timedelta(microseconds=1)
+    period_end_date = display_end.astimezone(ZoneInfo(report.timezone)).strftime('%d.%m.%Y')
     period_dates = period_date if report.kind == 'daily' else f'{period_date} - {period_end_date}'
     kind_label = {'daily': 'День', 'weekly': 'Неделя', 'monthly': 'Месяц',
                   'initial': 'Обзор', 'seasonal': 'Сезон'}[report.kind]
@@ -1525,7 +1545,8 @@ def render_html(
     )
     return f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{title}</title><style>{STYLE}</style></head><body data-feedback-api-base="{api_base}">
+<title>{title}</title><style>{STYLE}{SEASON_STYLE if seasonal else ''}</style></head>
+<body data-feedback-api-base="{api_base}">
 <a class="skip-link" href="#report">К отчёту</a>
 <header><div class="header-line"><span class="brand">ZontAnalyzer<span class="secondary"> / отчёт</span></span>
 <div class="period-label">{period_dates} · {kind_label}</div>
@@ -1557,13 +1578,14 @@ data-report-start="{archive_start}" data-report-end="{archive_end}" aria-label="
 <p><strong>AI-интерпретация:</strong> {"да" if report.ai_used else "нет"};
 {html.escape(report.algorithm_version)}</p></div>
 </header><main id="report" class="report-layout">
-<div class="overview">{ui.hero(report)}{ui.kpis(report)}
+<div class="overview">{hero}{ui.kpis(report)}
 {band_note_html}
-{render_charts(report, chart_data, panel_ids=("climate",))}</div>
+{climate_chart}</div>
 <div class="action-column"><aside class="actions"><span class="eyebrow">СЛЕДУЮЩИЙ ШАГ</span><h2>Что делать</h2>
 {recommendations or '<p>Рекомендаций за этот период нет.</p>'}</aside>
 {owner_experiment_journal(report.id, report.timezone)}</div>
 
+{season_months}
 {season_comparisons}
 {gas_cost_comparisons if seasonal else ''}
 <section class="details-area full-width"><h2>Почему сделаны эти выводы</h2>

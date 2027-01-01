@@ -13,24 +13,29 @@ class ChartRoleStyle:
 
 
 ROLE_STYLES = {
-    "control_temperature": ChartRoleStyle("#1d6fa5"),
-    "target_temperature": ChartRoleStyle("#7d55c7", "7 5"),
-    "outdoor_temperature": ChartRoleStyle("#2f8a67"),
-    "flow_temperature": ChartRoleStyle("#cf5d32"),
-    "target_flow_temperature": ChartRoleStyle("#b58217", "7 5"),
-    "return_temperature": ChartRoleStyle("#3f78a8"),
-    "dhw_temperature": ChartRoleStyle("#b13e7b"),
-    "burner_ch": ChartRoleStyle("#b85c00", marker="CH"),
-    "burner_dhw": ChartRoleStyle("#0066b3", marker="ГВС"),
-    "heating_request": ChartRoleStyle("#4c6f92", marker="CH"),
-    "unknown": ChartRoleStyle("#697586", "3 3", marker="?"),
-    "missing": ChartRoleStyle("#9aa5b1", "2 3", marker="—"),
+    "control_temperature": ChartRoleStyle("var(--chart-room, #1d6fa5)"),
+    "target_temperature": ChartRoleStyle("var(--chart-target, #7d55c7)", "7 5"),
+    "outdoor_temperature": ChartRoleStyle("var(--chart-outdoor, #2f8a67)"),
+    "flow_temperature": ChartRoleStyle("var(--chart-flow, #cf5d32)"),
+    "target_flow_temperature": ChartRoleStyle("var(--chart-flow-target, #b58217)", "7 5"),
+    "return_temperature": ChartRoleStyle("var(--chart-return, #3f78a8)"),
+    "dhw_temperature": ChartRoleStyle("var(--chart-water, #b13e7b)"),
+    "burner_ch": ChartRoleStyle("var(--chart-heating, #b85c00)", marker="CH"),
+    "burner_dhw": ChartRoleStyle("var(--chart-dhw, #0066b3)", marker="ГВС"),
+    "heating_request": ChartRoleStyle("var(--chart-request, #4c6f92)", marker="CH"),
+    "unknown": ChartRoleStyle("var(--chart-unknown, #697586)", "3 3", marker="?"),
+    "missing": ChartRoleStyle("var(--chart-missing, #9aa5b1)", "2 3", marker="—"),
 }
 
 STATE_COLORS = {
-    "ch": "#b85c00", "dhw": "#0066b3", "burner": "#e07a35",
-    "ch_flame": "#b85c00", "dhw_flame": "#0066b3", "concurrent_unknown": "#697586",
-    "unknown": "#697586", "missing": "#9aa5b1",
+    "ch": ROLE_STYLES["burner_ch"].color,
+    "dhw": ROLE_STYLES["burner_dhw"].color,
+    "burner": "var(--chart-burner, #e07a35)",
+    "ch_flame": ROLE_STYLES["burner_ch"].color,
+    "dhw_flame": ROLE_STYLES["burner_dhw"].color,
+    "concurrent_unknown": ROLE_STYLES["unknown"].color,
+    "unknown": ROLE_STYLES["unknown"].color,
+    "missing": ROLE_STYLES["missing"].color,
 }
 
 
