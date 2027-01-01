@@ -73,16 +73,16 @@ def test_openai_dispatch_failure_counted_once_and_cache_never_dispatches(monkeyp
     analyst.ledger.reserve.return_value = None
     analyst.ledger.mark_sent.return_value = True
     analyst.client = Mock()
-    analyst.client.responses.parse.side_effect = RuntimeError("private provider body")
+    analyst.client.responses.create.side_effect = RuntimeError("private provider body")
     with pytest.raises(provider.AIRequestPending):
         analyst.analyze({})
     observe.assert_any_call("zont_openai_calls_total")
     observe.assert_any_call("zont_openai_failures_total")
-    assert analyst.client.responses.parse.call_count == 1
+    assert analyst.client.responses.create.call_count == 1
     observe.reset_mock()
     analyst.ledger.cached.return_value = {"status": "success", "result": {"summary": "cached"}}
     assert analyst.analyze({}).summary == "cached"
-    assert analyst.client.responses.parse.call_count == 1
+    assert analyst.client.responses.create.call_count == 1
     observe.assert_not_called()
 
 
@@ -165,8 +165,8 @@ def test_openai_known_usage_counts_actual_tokens_on_invalid_response(monkeypatch
     analyst.ledger.cached.return_value = None
     analyst.ledger.reserve.return_value = None
     analyst.client = Mock()
-    analyst.client.responses.parse.return_value = SimpleNamespace(
-        output_parsed=None,
+    analyst.client.responses.create.return_value = SimpleNamespace(
+        status="completed", output_text="",
         usage=SimpleNamespace(input_tokens=23, output_tokens=7,
                               input_tokens_details=SimpleNamespace(cached_tokens=11)),
     )

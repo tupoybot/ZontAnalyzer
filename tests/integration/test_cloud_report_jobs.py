@@ -330,11 +330,11 @@ def _slow_ai_job(
     monkeypatch.setattr("zont_analyzer.adapters.openai.provider.time.monotonic", lambda: clock[0])
     monkeypatch.setenv("CLOUD_OPENAI_ACCESS_CONFIRMED", "true")
     parse = Mock(return_value=SimpleNamespace(
-        output_parsed=_StructuredAnalysisResult(summary="Fixture AI result"),
+        status="completed", output_text=_StructuredAnalysisResult(summary="Fixture AI result").model_dump_json(),
         usage=SimpleNamespace(input_tokens=11, output_tokens=7), id="fixture:handoff",
     ))
     monkeypatch.setattr("zont_analyzer.cloud.report_jobs.OpenAI", lambda **_kwargs: SimpleNamespace(
-        responses=SimpleNamespace(parse=parse),
+        responses=SimpleNamespace(create=parse),
     ))
     finish = AnalysisService._finish_analysis
     preparations: list[dict] = []
@@ -647,3 +647,58 @@ def test_import_reuse_rejects_corrupted_source_manifest(tmp_path: Path) -> None:
     assert runner._imported_artifact(period, refresh=False) is not None
     db.storage.execute("UPDATE migration_records SET checksum='" + "0" * 64 + "' WHERE source_table='reports';")
     assert runner._imported_artifact(period, refresh=False) is None
+
+
+@pytest.mark.ydb
+@pytest.mark.parametrize("recovery", ["success", "truncated", "disconnect"])
+def test_monthly_incomplete_output_recovers_once_across_invocations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recovery: str,
+) -> None:
+    db, runner, payload, clock, create, _, _ = _slow_ai_job(tmp_path, monkeypatch, scheduled=True)
+    assert runner.run(payload)["reason"] == "insufficient_time"
+
+    def truncated(**kwargs):
+        assert kwargs["text"]["format"]["strict"]
+        clock[0] += 500  # Too late to dispatch the compact request in this invocation.
+        return SimpleNamespace(
+            status="incomplete", incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+            output_text='{"summary":"private', usage=SimpleNamespace(input_tokens=42, output_tokens=18000),
+        )
+
+    create.side_effect = truncated
+    clock[0] = 0
+    assert runner.run(payload)["reason"] == "insufficient_time"
+    assert create.call_count == 1
+    row, = db.storage.execute("SELECT state,payload FROM llm_calls;")[0].rows
+    assert row.state == "error" and "private" not in row.payload
+    assert json.loads(row.payload)["charged_tokens"] == 18042
+    create.side_effect = None
+    if recovery == "truncated":
+        create.return_value = SimpleNamespace(
+            status="completed", output_text='{"summary":"missing end', usage=SimpleNamespace(
+                input_tokens=20, output_tokens=10,
+            ),
+        )
+    elif recovery == "disconnect":
+        create.side_effect = ConnectionError("lost reply")
+    clock[0] = 0
+    succeeded = recovery == "success"
+    assert runner.run(payload)["reason"] == ("ai_prepared" if succeeded else "ai_unavailable")
+    first, second = create.call_args_list
+    assert first.kwargs["model"] == second.kwargs["model"]
+    assert first.kwargs["input"][0] != second.kwargs["input"][0]
+    assert first.kwargs["input"][1] == second.kwargs["input"][1]
+    clock[0] = 0
+    result = runner.run(payload)
+    assert result["status"] == "done" and result["ai_used"] == succeeded
+    report = db.report(result["report_id"])
+    if succeeded:
+        assert report.summary == "Fixture AI result"
+        assert report.context["ai_provenance"]["prompt_version"].endswith("-compact-v1")
+    else:
+        assert "AI-интерпретация недоступна" in report.summary
+    clock[0] = 0
+    assert runner.run(payload)["reused"]
+    assert create.call_count == 2
+    states = sorted(row.state for row in db.storage.execute("SELECT state FROM llm_calls;")[0].rows)
+    assert states == ["error", {"success": "succeeded", "truncated": "error", "disconnect": "unknown"}[recovery]]

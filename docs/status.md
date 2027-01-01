@@ -2,8 +2,15 @@
 
 `#for-human`
 
-Обновлено 21 декабря 2026 года. [Project](https://github.com/users/tupoybot/projects/1) ·
+Обновлено 1 января 2027 года. [Project](https://github.com/users/tupoybot/projects/1) ·
 [План](./implementation_plan.md) · [Карта документов](./README.md).
+
+## Восстановление анализа
+
+В [#73](https://github.com/tupoybot/ZontAnalyzer/issues/73) проверены обрыв ответа,
+перенос краткого запроса, чтение из кэша и сохранение фактов при сбое связи.
+[Условия повтора](./reports/report-sync-reliability.md#длинный-анализ-и-время-на-ai).
+Остаётся проверить выпуск и суточный расход YDB.
 
 ## Рабочая версия
 
