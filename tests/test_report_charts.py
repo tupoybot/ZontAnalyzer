@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tests.ydb_support import make_database
-from zont_analyzer.domain import QualityResult, Report
+from zont_analyzer.domain import MetricValue, QualityResult, Report
 from zont_analyzer.reports import chart_data
 from zont_analyzer.reports.charts import render_charts
 
@@ -279,3 +279,21 @@ def test_saved_non_gas_context_change_does_not_carry_chart_packet(tmp_path, monk
     assert db.reports.replace_context(original, changed, "non-gas-test", "original")
     assert db.get_app_meta(key) == original_encoded
     assert not chart_data.rebind_chart_cache(db, original, changed)
+
+
+@pytest.mark.parametrize(("mean", "y", "label"), [(-1.5, "105.52", "-1,5"), (0.0, "90.00", "0,0")])
+def test_outdoor_mean_uses_period_metric_and_keeps_zero_tick(mean, y, label) -> None:
+    report = _report()
+    points = [{"timestamp": "2026-09-05T00:00:00Z", "value": -7.5},
+              {"timestamp": "2026-09-05T01:00:00Z", "value": 7.5}]
+    packet = {"series": {"outdoor_temperature": {"points": points}}}
+    assert "outdoor_mean_temperature_c" not in render_charts(report, packet)
+    report.metrics.append(MetricValue(id="outdoor", name="outdoor_mean_temperature_c", value=mean, unit="°C"))
+    rendered = render_charts(report, packet)
+    assert rendered.count('data-role="outdoor_mean_temperature_c"') == 1
+    assert f'data-role="outdoor_mean_temperature_c" d="M 0 {y} H 760"' in rendered
+    assert 'stroke-dasharray="7 5"' in rendered
+    assert f"Улица · средняя {label} °C</li>" in rendered
+    assert rendered.count(">0,0</span>") == 1
+    room_only = {"series": {"control_temperature": {"points": points}}}
+    assert "outdoor_mean_temperature_c" not in render_charts(report, room_only)

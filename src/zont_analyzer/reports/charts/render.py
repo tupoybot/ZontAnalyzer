@@ -73,10 +73,13 @@ def render_charts(
     series, bands = _parse_packet(packet)
     daily = isinstance(packet, Mapping) and packet.get("resolution") == "daily"
     period = (report.period_start, report.period_end)
+    outdoor_mean = next((metric.value for metric in report.metrics
+                         if metric.name == "outdoor_mean_temperature_c" and math.isfinite(metric.value)), None)
     wanted = set(panel_ids) if panel_ids is not None else {item[0] for item in _PANELS}
     panels = "".join(
         _render_panel(
             panel_id, "Суточные средние" if daily else title, roles, series, bands, timezone, period, daily=daily,
+            outdoor_mean=outdoor_mean,
         )
         for panel_id, title, roles in _PANELS
         if panel_id in wanted
@@ -152,7 +155,7 @@ def _render_panel(
     panel_id: str, title: str, roles: tuple[str, ...], all_series: Mapping[str, _Series],
     bands: list[tuple[datetime, datetime, str, str]], timezone: ZoneInfo,
     period: tuple[datetime, datetime],
-    *, daily: bool = False,
+    *, daily: bool = False, outdoor_mean: float | None = None,
 ) -> str:
     minimum = 1 if daily else 2
     selected = [all_series[role] for role in roles if role in all_series and len(all_series[role].points) >= minimum]
@@ -219,6 +222,22 @@ def _render_panel(
             f'{html.escape(state)}</title></rect>'
         )
         visible_bands.append((label, state))
+    mean_legend = ""
+    if (outdoor_mean is not None and low <= outdoor_mean <= high
+            and any(item.role == "outdoor_temperature" for item in selected)):
+        color = style_for("outdoor_temperature").color
+        dash = style_for("target_temperature").dasharray
+        number = f"{outdoor_mean:.1f}".replace(".", ",")
+        caption = f"Улица · средняя {number} °C"
+        svg_parts.append(
+            f'<path data-role="outdoor_mean_temperature_c" d="M {inset} {scale_y(outdoor_mean):.2f} H {width}" '
+            f'stroke="{color}" stroke-dasharray="{dash}" stroke-width="2" vector-effect="non-scaling-stroke">'
+            f'<title>{caption}</title></path>'
+        )
+        mean_legend = (
+            f'<li><span aria-hidden="true" style="width:24px;height:0;border-radius:0;'
+            f'border-top:2px dashed {color};vertical-align:middle"></span>{caption}</li>'
+        )
     gap_counts: dict[str, int] = {}
     for item in selected:
         paths, gap_count = _paths(item.points, scale_x, scale_y, explicit_gaps=item.explicit_gaps, step=item.step)
@@ -267,7 +286,7 @@ def _render_panel(
         f'</figcaption><div class="chart-unit">{html.escape(_unit(selected))}</div>'
         f'<div class="chart-plot-grid"><div class="chart-y-axis">{"".join(y_labels)}</div>'
         f'{"".join(svg_parts)}<div class="chart-x-axis">{"".join(x_labels)}</div></div>'
-        f'<ul class="chart-legend">{legend}</ul>{state_legend}{unavailable}</figure>'
+        f'<ul class="chart-legend">{legend}{mean_legend}</ul>{state_legend}{unavailable}</figure>'
     )
 
 
