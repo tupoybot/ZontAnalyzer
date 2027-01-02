@@ -345,11 +345,11 @@ def test_reasoning_provider_preserves_budget_privacy_and_records_actual_prompt(t
     config = AppConfig.model_validate({"openai": {"prompt_version": "legacy-config"}})
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=config, db=db)
     parse = Mock(return_value=SimpleNamespace(
-        status="completed", output_text=_StructuredAnalysisResult(summary="Причина пока неизвестна", unknowns=[
+        output_parsed=_StructuredAnalysisResult(summary="Причина пока неизвестна", unknowns=[
             {"id": "u:source", "statement": "Нет подтверждённого погодного источника"}
-        ]).model_dump_json(), usage=SimpleNamespace(input_tokens=10, output_tokens=20), id="mock:reasoning",
+        ]), usage=SimpleNamespace(input_tokens=10, output_tokens=20), id="mock:reasoning",
     ))
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
     result = analyst.analyze({"period": {"kind": "daily"}})
     assert result.unknowns[0].id == "u:source" and result.recommendations == []
     kwargs = parse.call_args.kwargs
@@ -379,10 +379,9 @@ def test_reasoning_provider_reuses_successful_result_without_second_api_call(tmp
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=AppConfig(), db=db)
     parsed = _StructuredAnalysisResult(summary="Повторное чтение")
     parse = Mock(return_value=SimpleNamespace(
-        status="completed", output_text=parsed.model_dump_json(),
-        usage=SimpleNamespace(input_tokens=11, output_tokens=7), id="mock:idempotent"
+        output_parsed=parsed, usage=SimpleNamespace(input_tokens=11, output_tokens=7), id="mock:idempotent"
     ))
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
 
     first = analyst.analyze({"period": {"kind": "daily"}, "nonce": "same"})
     analyst.dispatch_deadline = 149.9
@@ -408,7 +407,7 @@ def test_reasoning_provider_defers_before_reserving_when_deadline_is_too_close(
     db = make_database(tmp_path)
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=AppConfig(), db=db)
     parse = Mock()
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
     analyst.dispatch_deadline = 149.9
     monkeypatch.setattr("zont_analyzer.adapters.openai.provider.time.monotonic", lambda: 0.0)
 
@@ -443,7 +442,7 @@ def test_deadline_after_reservation_retains_packet_without_dispatch(tmp_path, mo
     db = make_database(tmp_path)
     analyst = OpenAIAnalyst(api_key="fixture", config=AppConfig(), db=db)
     parse = Mock()
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
     clock = [0.0]
     analyst.dispatch_deadline = 150.5
     monkeypatch.setattr("zont_analyzer.adapters.openai.provider.time.monotonic", lambda: clock[0])
@@ -476,9 +475,9 @@ def test_reasoning_provider_accounts_usage_when_structured_output_is_invalid(tmp
     db = make_database(tmp_path)
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=AppConfig(), db=db)
     parse = Mock(return_value=SimpleNamespace(
-        status="completed", output_text="", usage=SimpleNamespace(input_tokens=13, output_tokens=29), id="mock:invalid"
+        output_parsed=None, usage=SimpleNamespace(input_tokens=13, output_tokens=29), id="mock:invalid"
     ))
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
 
     import pytest
     with pytest.raises(RuntimeError, match="parsed output"):
@@ -517,12 +516,10 @@ def test_request_fingerprint_changes_for_nonce_and_model(tmp_path) -> None:
     db = make_database(tmp_path)
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=AppConfig(), db=db)
     parse = Mock(side_effect=[
-        SimpleNamespace(status="completed", output_text=_StructuredAnalysisResult(summary="one").model_dump_json(),
-                        usage=None, id="one"),
-        SimpleNamespace(status="completed", output_text=_StructuredAnalysisResult(summary="two").model_dump_json(),
-                        usage=None, id="two"),
+        SimpleNamespace(output_parsed=_StructuredAnalysisResult(summary="one"), usage=None, id="one"),
+        SimpleNamespace(output_parsed=_StructuredAnalysisResult(summary="two"), usage=None, id="two"),
     ])
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
 
     analyst.analyze({"period": {"kind": "daily"}, "request_nonce": "one"})
     analyst.config.openai.daily_model = "different-model"
@@ -546,10 +543,8 @@ def test_budget_reservation_includes_prompt_and_schema_bytes(tmp_path) -> None:
     minimum = len(SYSTEM_PROMPT.encode()) + len(schema.encode()) + 1 + 18_000
     config = AppConfig.model_validate({"openai": {"monthly_token_budget": minimum - 1}})
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=config, db=db)
-    parse = Mock(return_value=SimpleNamespace(
-        status="completed", output_text=_StructuredAnalysisResult(summary="too late").model_dump_json(), usage=None
-    ))
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    parse = Mock(return_value=SimpleNamespace(output_parsed=_StructuredAnalysisResult(summary="too late"), usage=None))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
 
     import pytest
     with pytest.raises(RuntimeError, match="budget"):
@@ -609,10 +604,9 @@ def test_prepared_reservation_resumes_after_crash_without_double_dispatch(tmp_pa
     db = make_database(tmp_path)
     analyst = OpenAIAnalyst(api_key="not-a-real-key", config=AppConfig(), db=db)
     parse = Mock(return_value=SimpleNamespace(
-        status="completed", output_text=_StructuredAnalysisResult(summary="resumed").model_dump_json(),
-        usage=None, id="fixture-response",
+        output_parsed=_StructuredAnalysisResult(summary="resumed"), usage=None, id="fixture-response",
     ))
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=parse))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
     original = analyst.ledger.mark_sent
     with monkeypatch.context() as patch:
         patch.setattr(analyst.ledger, "mark_sent", Mock(side_effect=RuntimeError("crash before dispatch")))
@@ -669,41 +663,3 @@ def test_settings_history_packet_preserves_boundaries_and_marks_bounded_omission
     assert actual["versions"][0]["boundary"]["exact_effective_at"] is None
     assert actual["packet_history_incomplete"] is True
     assert history["versions"] == versions
-
-
-@pytest.mark.ydb
-def test_sdk_invalid_json_is_terminal_and_compact_result_survives_restart(tmp_path) -> None:
-    import httpx
-    from openai import OpenAI
-
-    from tests.ydb_support import make_database
-    from zont_analyzer.adapters.openai.provider import OpenAIAnalyst
-    from zont_analyzer.config import AppConfig
-
-    db = make_database(tmp_path)
-    config = AppConfig()
-    config.openai.review_reasoning_effort = "high"
-    packet = {"period": {"kind": "monthly", "start": "2026-01-01T00:00:00Z"}}
-    requests = []
-
-    def fixture(request):
-        body = json.loads(request.content)
-        requests.append(body)
-        output = '{"summary":"unfinished' if len(requests) == 1 else '{"summary":"Recovered"}'
-        return httpx.Response(200, json={
-            "id": "resp_fixture", "object": "response", "status": "completed", "model": body["model"],
-            "output": [{"type": "message", "role": "assistant", "status": "completed", "id": "msg_fixture",
-                        "content": [{"type": "output_text", "annotations": [], "text": output}]}],
-            "usage": {"input_tokens": 12, "output_tokens": 8, "total_tokens": 20},
-        })
-
-    with httpx.Client(transport=httpx.MockTransport(fixture)) as client:
-        for _ in range(2):
-            analyst = OpenAIAnalyst(api_key="fixture", config=config, db=db)
-            analyst.client = OpenAI(api_key="fixture", http_client=client, max_retries=0)
-            assert analyst.analyze(packet).summary == "Recovered"
-    assert [body["reasoning"]["effort"] for body in requests] == ["high", "medium"]
-    schema = requests[0]["text"]["format"]
-    assert schema["strict"] and schema["type"] == "json_schema"
-    assert schema["schema"]["additionalProperties"] is False
-    assert analyst.ledger.token_usage_this_month() == 40

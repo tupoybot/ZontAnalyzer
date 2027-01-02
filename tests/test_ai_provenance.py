@@ -92,11 +92,10 @@ def test_provider_persists_response_metadata_and_returns_it_from_cache(tmp_path)
     calls: list[object] = []
 
     class Parse:
-        def create(self, **kwargs):
+        def parse(self, **kwargs):
             calls.append(kwargs)
             return SimpleNamespace(
-                status="completed", output_text=_StructuredAnalysisResult(summary="AI summary").model_dump_json(),
-                usage=None,
+                output_parsed=_StructuredAnalysisResult(summary="AI summary"), usage=None,
                 id="request-1", model="gpt-returned",
             )
 
@@ -133,7 +132,7 @@ def test_provider_reuses_pre92_ledger_entry_without_a_request(tmp_path) -> None:
     def unexpected_request(**_):
         raise AssertionError("the legacy cache must avoid an OpenAI request")
 
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=unexpected_request))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=unexpected_request))
     result = analyst.analyze(packet)
     assert result.summary == "legacy"
     assert result.provenance is None
@@ -203,7 +202,7 @@ def test_provider_never_retries_a_request_with_unknown_outcome(tmp_path) -> None
         calls += 1
         raise ConnectionError("connection lost after send")
 
-    analyst.client = SimpleNamespace(responses=SimpleNamespace(create=fail))
+    analyst.client = SimpleNamespace(responses=SimpleNamespace(parse=fail))
     packet = {"period": {"kind": "daily", "start": "2026-09-07T00:00:00+00:00"}}
     with pytest.raises(RuntimeError, match="unknown"):
         analyst.analyze(packet)
