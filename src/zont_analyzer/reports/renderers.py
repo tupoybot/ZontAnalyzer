@@ -209,7 +209,7 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
   const navigation = document.querySelector("[data-archive-navigation]");
   if (!navigation) return;
 
-  const supportedKinds = new Set(["daily", "weekly", "monthly", "seasonal"]);
+  const supportedKinds = new Set(["daily", "weekly", "monthly", "seasonal", "heating"]);
   const datePattern = /^\d{4}-\d{2}-\d{2}$/;
   const reportKind = supportedKinds.has(navigation.dataset.reportKind) ? navigation.dataset.reportKind : "daily";
   const reportStart = navigation.dataset.reportStart || "";
@@ -218,7 +218,7 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
   let reports = [];
 
   function archiveRoot(pathname) {
-    const archived = pathname.match(/^(.*\/)(?:daily|weekly|monthly|seasonal)\/[^/]+$/);
+    const archived = pathname.match(/^(.*\/)(?:daily|weekly|monthly|seasonal|heating)\/[^/]+$/);
     if (archived) return archived[1] || "/";
     if (pathname.endsWith("/latest.html")) return pathname.slice(0, -"latest.html".length) || "/";
     if (pathname.endsWith("/")) return pathname;
@@ -334,6 +334,7 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
 
   function renderPeriods() {
     monthLabel.textContent = activeKind === "weekly" ? "Опубликованные недели"
+      : activeKind === "heating" ? "Отопительные сезоны"
       : activeKind === "seasonal" ? "Опубликованные сезоны" : "Опубликованные месяцы";
     const periods = reports.filter((item) => item.kind === activeKind).sort(byStart);
     setNavigation(periods);
@@ -343,7 +344,11 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
     }
     panel.innerHTML = `<ul class="archive-periods">${[...periods].reverse().map((item) => {
       const selected = item.start === reportStart && reportKind === activeKind ? " aria-current=\"page\"" : "";
-      const boundaries = `${formatBoundary(item.start)} — ${formatBoundary(item.end)}`;
+      const last = localDate(item.end);
+      if (item.kind === "seasonal" || item.kind === "heating") last.setUTCDate(last.getUTCDate() - 1);
+      const first = item.kind === "heating" && item.start_known === false
+        ? "Наблюдения с " + formatBoundary(item.start) : formatBoundary(item.start);
+      const boundaries = `${first} — ${formatBoundary(last.toISOString().slice(0, 10))}`;
       const partial = item.complete === false ? " · промежуточный" : "";
       const season = {spring: "Весна", summer: "Лето", autumn: "Осень", winter: "Зима"}[item.season];
       const label = `${season ? season + ": " : ""}${boundaries}${partial}`;
@@ -372,7 +377,10 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
         window.location.assign(directUrl(newest));
         return;
       }
-      status.textContent = "Нет опубликованных отчётов для выбранного типа периода.";
+      status.textContent = kind === "heating" ? "Пока нет недельных наблюдений для определения отопительного сезона."
+        : "Нет опубликованных отчётов для выбранного типа периода.";
+      const picker = navigation.querySelector(".archive-picker");
+      if (picker && kind === "heating") picker.open = true;
     });
   });
   navigation.querySelector(".archive-period-tabs")?.addEventListener("keydown", (event) => {
@@ -418,6 +426,29 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
     });
 })();
 """
+
+
+def archive_navigation(archive_kind: str, archive_start: str, archive_end: str, latest_href: str) -> str:
+    return f"""<nav class="archive-navigation" data-archive-navigation data-report-kind="{archive_kind}"
+data-report-start="{archive_start}" data-report-end="{archive_end}" aria-label="Архив отчётов">
+<p class="archive-nojs">Для просмотра другого периода откройте
+<a href="{latest_href}">последний сформированный дневной отчёт</a>.</p>
+<div class="archive-controls" hidden>
+<div class="archive-period-tabs" role="tablist" aria-label="Период отчёта">
+<button type="button" role="tab" data-archive-kind="daily">День</button>
+<button type="button" role="tab" data-archive-kind="weekly">Неделя</button>
+<button type="button" role="tab" data-archive-kind="monthly">Месяц</button>
+<button type="button" role="tab" data-archive-kind="seasonal">Сезон</button>
+<button type="button" role="tab" data-archive-kind="heating">Отопительный сезон</button></div>
+<div class="archive-day-actions"><button type="button" data-archive-action="previous">← Предыдущий</button>
+<button type="button" data-archive-action="latest" title="Последний доступный дневной отчёт">Сегодня</button>
+<button type="button" data-archive-action="next">Следующий →</button></div>
+<details class="archive-picker"><summary>Архив</summary><div class="archive-month-controls">
+<button type="button" data-archive-month="previous" aria-label="Предыдущий месяц">←</button>
+<span class="archive-month-label" aria-live="polite"></span>
+<button type="button" data-archive-month="next" aria-label="Следующий месяц">→</button></div>
+<p class="archive-status" role="status" aria-live="polite"></p><div class="archive-panel"></div></details>
+</div></nav>"""
 
 
 def _metric_label(name: str, context: dict[str, Any] | None = None) -> str:
@@ -1552,25 +1583,7 @@ def render_html(
 <div class="period-label">{period_dates} · {kind_label}</div>
 <div class="header-tools"><label>Debug <input id="debug-toggle" type="checkbox"></label>
 <button type="button" data-open-profile aria-label="Открыть профиль системы">⚙ Профиль системы</button></div></div>
-<nav class="archive-navigation" data-archive-navigation data-report-kind="{archive_kind}"
-data-report-start="{archive_start}" data-report-end="{archive_end}" aria-label="Архив отчётов">
-<p class="archive-nojs">Для просмотра другого периода откройте
-<a href="{latest_href}">последний сформированный дневной отчёт</a>.</p>
-<div class="archive-controls" hidden>
-<div class="archive-period-tabs" role="tablist" aria-label="Период отчёта">
-<button type="button" role="tab" data-archive-kind="daily">День</button>
-<button type="button" role="tab" data-archive-kind="weekly">Неделя</button>
-<button type="button" role="tab" data-archive-kind="monthly">Месяц</button>
-<button type="button" role="tab" data-archive-kind="seasonal">Сезон</button></div>
-<div class="archive-day-actions"><button type="button" data-archive-action="previous">← Предыдущий</button>
-<button type="button" data-archive-action="latest" title="Последний доступный дневной отчёт">Сегодня</button>
-<button type="button" data-archive-action="next">Следующий →</button></div>
-<details class="archive-picker"><summary>Архив</summary><div class="archive-month-controls">
-<button type="button" data-archive-month="previous" aria-label="Предыдущий месяц">←</button>
-<span class="archive-month-label" aria-live="polite"></span>
-<button type="button" data-archive-month="next" aria-label="Следующий месяц">→</button></div>
-<p class="archive-status" role="status" aria-live="polite"></p><div class="archive-panel"></div></details>
-</div></nav>
+{archive_navigation(archive_kind, archive_start, archive_end, latest_href)}
 <p class="timezone-note">{html.escape(timezone_note(report))}</p>
 <div class="ai-report-note">{provenance_html}{review_notice}</div>
 <div class="debug-only"><p><strong>ID:</strong> <code>{html.escape(report.id)}</code></p>

@@ -93,6 +93,8 @@ def test_browser_login_cookie_and_unauthorized_pages(server: CloudServer, monkey
     status, headers, html = _request(server, "GET", "/daily/2025-04-03.html")
     assert status == 401 and headers["Content-Type"].startswith("text/html")
     assert b"action='/login'" in html and b"test-user" not in html
+    assert _request(server, "GET", "/heating/2025-04-03.html")[0] == 401
+    assert _request(server, "GET", "/za/heating/2025-04-03.html")[0] == 401
     assert _request(server, "GET", "/za/latest.html")[0] == 401
     assert _request(server, "GET", "/reports.json")[1]["Content-Type"].startswith("application/json")
     assert _request(server, "GET", "/api/health")[0] == 401

@@ -16,7 +16,7 @@ locals {
       }
     },
     {
-      for path in ["/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}", "/za/daily/{file}", "/za/weekly/{file}", "/za/monthly/{file}", "/za/seasonal/{file}"] : path => {
+      for path in ["/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}", "/heating/{file}", "/za/daily/{file}", "/za/weekly/{file}", "/za/monthly/{file}", "/za/seasonal/{file}", "/za/heating/{file}"] : path => {
         parameters = [{ name = "file", in = "path", required = true, schema = { type = "string" } }]
         get = {
           responses = { "200" = { description = "Empty archive resolver" } }
@@ -44,7 +44,7 @@ locals {
       }
     },
     {
-      for path in ["daily", "weekly", "monthly", "seasonal"] : "/objects/${path}/{file}" => {
+      for path in ["daily", "weekly", "monthly", "seasonal", "heating"] : "/objects/${path}/{file}" => {
         parameters = [{ name = "file", in = "path", required = true, schema = { type = "string" } }]
         get = {
           security  = local.identity_security

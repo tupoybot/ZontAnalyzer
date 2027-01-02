@@ -89,13 +89,13 @@ try {
     await page.setViewportSize({width: prefix === "/" ? 1280 : 390, height: 900});
     await page.goto(`${baseURL}${prefix}daily/2026-08-01.html`, {waitUntil: "networkidle"});
     for (const [kind, date] of [["weekly", "2026-07-27"], ["monthly", "2026-07-01"],
-      ["seasonal", "2026-09-01"], ["daily", "2026-08-05"]]) {
+      ["seasonal", "2026-09-01"], ["heating", "2026-06-29"], ["daily", "2026-08-05"]]) {
       await page.locator('[data-archive-kind="' + kind + '"]').click();
       await page.waitForURL(`${baseURL}${prefix}${kind}/${date}.html`, {waitUntil: "networkidle"});
       assert.equal(await page.locator(".archive-picker").getAttribute("open"), null);
       assert.equal(await page.locator('[data-archive-kind="' + kind + '"]').getAttribute("aria-selected"), "true");
       await page.locator(".archive-picker > summary").click();
-      assert.equal(await page.locator(kind === "daily" ? ".archive-day.available" : ".archive-periods a").count(), 3);
+      assert.equal(await page.locator(kind === "daily" ? ".archive-day.available" : ".archive-periods a").count(), kind === "heating" ? 1 : 3);
     }
   }
 

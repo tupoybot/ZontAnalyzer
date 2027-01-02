@@ -245,6 +245,7 @@ run "identity_protects_native_publication" {
       "/objects/weekly/{file}"       = "reports/weekly/{file}"
       "/objects/monthly/{file}"      = "reports/monthly/{file}"
       "/objects/seasonal/{file}"     = "reports/seasonal/{file}"
+      "/objects/heating/{file}"      = "reports/heating/{file}"
       "/objects/latest.html"         = "reports/latest.html"
       "/objects/publication/{path+}" = "reports/publication/{path}"
       } : (
@@ -258,7 +259,7 @@ run "identity_protects_native_publication" {
     error_message = "Private report objects and the committed index must use JWT-protected native S3 delivery without invoking the app."
   }
   assert {
-    condition = alltrue([for path in ["/", "/index.html", "/latest.html", "/za/", "/za/index.html", "/za/latest.html", "/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}"] : (
+    condition = alltrue([for path in ["/", "/index.html", "/latest.html", "/za/", "/za/index.html", "/za/latest.html", "/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}", "/heating/{file}", "/za/heating/{file}"] : (
       yamldecode(yandex_api_gateway.probe.spec).paths[path].get["x-yc-apigateway-integration"].type == "dummy" &&
       yamldecode(yandex_api_gateway.probe.spec).paths[path].get["x-yc-apigateway-integration"].content["*"] == local.site_shell
     )])
@@ -365,11 +366,11 @@ run "gateway_routes_use_the_correct_container" {
     error_message = "Application job routes must invoke the application container."
   }
   assert {
-    condition     = alltrue([for path in ["/", "/index.html", "/latest.html", "/reports.json", "/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}"] : yamldecode(yandex_api_gateway.probe.spec).paths[path]["get"]["x-yc-apigateway-integration"].container_id == "application-container"])
+    condition     = alltrue([for path in ["/", "/index.html", "/latest.html", "/reports.json", "/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}", "/heating/{file}"] : yamldecode(yandex_api_gateway.probe.spec).paths[path]["get"]["x-yc-apigateway-integration"].container_id == "application-container"])
     error_message = "Published application content routes must invoke the protected application container."
   }
   assert {
-    condition     = alltrue([for route in [{ path = "/daily/{file}", parameter = "file" }, { path = "/weekly/{file}", parameter = "file" }, { path = "/monthly/{file}", parameter = "file" }, { path = "/seasonal/{file}", parameter = "file" }, { path = "/api/{path+}", parameter = "path" }, { path = "/za/{path+}", parameter = "path" }, { path = "/za/api/{path+}", parameter = "path" }] : anytrue([for parameter in yamldecode(yandex_api_gateway.probe.spec).paths[route.path].parameters : parameter.name == route.parameter && parameter.in == "path" && parameter.required && parameter.schema.type == "string"])])
+    condition     = alltrue([for route in [{ path = "/daily/{file}", parameter = "file" }, { path = "/weekly/{file}", parameter = "file" }, { path = "/monthly/{file}", parameter = "file" }, { path = "/seasonal/{file}", parameter = "file" }, { path = "/heating/{file}", parameter = "file" }, { path = "/api/{path+}", parameter = "path" }, { path = "/za/{path+}", parameter = "path" }, { path = "/za/api/{path+}", parameter = "path" }] : anytrue([for parameter in yamldecode(yandex_api_gateway.probe.spec).paths[route.path].parameters : parameter.name == route.parameter && parameter.in == "path" && parameter.required && parameter.schema.type == "string"])])
     error_message = "Every templated gateway route must declare its required string path parameter."
   }
   assert {

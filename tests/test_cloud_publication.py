@@ -471,3 +471,67 @@ def test_index_refuses_pointers_from_another_storage_target() -> None:
     with pytest.raises(StorageError, match="target changed"):
         publisher.update_site_index(repository)  # type: ignore[arg-type]
     assert SITE_INDEX_KEY not in storage.objects
+
+
+@pytest.mark.ydb
+def test_heating_archive_migrates_in_batches_repairs_and_tracks_corrected_weeks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_heating_seasons import WEEK, weekly_report
+    from zont_analyzer.application import heating_publication
+
+    storage = MemoryStorage()
+    runtime = _runtime(tmp_path)
+    analysis = runtime.analysis(no_ai=True)
+    daily = analysis.analyze_daily(date(2026, 1, 7), use_ai=False)
+    winter = analysis.analyze_season(2026, "winter", use_ai=False)
+    weeks = [weekly_report(date(2025, 12, 1) + index * WEEK, share, winter.timezone)
+             for index, share in enumerate((0, 30, 30, 40, 50, 60, 60, 0, 0, 0))]
+    for week in weeks:
+        runtime.db.save_report(week, week.summary)
+    _activate(monkeypatch, storage)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(heating_publication, "publish_heating_pages", lambda *args, **kwargs: (0, False))
+        assert publication.publish_reports(runtime, batch_size=8)["pending_reports"] == 4
+        assert publication.publish_reports(runtime, batch_size=8)["pending_reports"] == 0
+    db = runtime.db.storage
+    repo = PublicationRepository(db)
+    _, original, _ = _active(runtime, storage)
+    for entry in original["reports"]:
+        if entry["kind"] == "weekly":
+            db.execute("DECLARE $entry AS Utf8; DECLARE $href AS Utf8; "
+                       "UPDATE publication_items SET entry=$entry WHERE href=$href;",
+                       {"$entry": json.dumps(entry), "$href": entry["href"]})
+    db.execute("DELETE FROM metadata WHERE name='publication:heating_view';")
+    before = {key: obj.etag for key, obj in storage.objects.items() if key.startswith("weekly/")}
+    first = publication.publish_reports(runtime)
+    assert first["heating_pending"] and first["rendered_reports"] == 2 and first["pending_reports"] == 0
+    assert sum('"_boiler"' in value for value in repo.manifest_entries().values()) == 8
+    second = publication.publish_reports(runtime)
+    assert second["rendered_heating_reports"] == 1 and not second["heating_pending"]
+    assert before == {key: obj.etag for key, obj in storage.objects.items() if key.startswith("weekly/")}
+    _, manifest, latest = _active(runtime, storage)
+    pages = {item["href"]: item for item in manifest["reports"]}
+    assert "_boiler" not in json.dumps(manifest) and daily.id in latest
+    assert "seasonal/2025-12-01.html" in pages
+    page = pages["heating/2025-12-08.html"]
+    assert page["end"] == "2026-01-19" and page["complete"]
+    assert "Отопительный сезон" in storage.objects[page["html_key"]].body.decode()
+    assert not json.loads(storage.objects[page["json_key"]].body)["ai_used"]
+    assert publication.publish_reports(runtime)["rendered_reports"] == 0
+    del storage.objects[page["html_key"]]
+    repaired = publication.publish_reports(runtime)
+    assert repaired["rendered_heating_reports"] == 1 and storage.head(page["html_key"])
+    corrected = weekly_report(date(2025, 12, 8), 0, winter.timezone)
+    corrected.generated_at += timedelta(minutes=1)
+    runtime.db.save_report(corrected, "corrected")
+    before_retry = _active(runtime, storage)[1]
+    storage.fail_category = "reports"
+    with pytest.raises(OSError, match="interrupted upload"):
+        publication.publish_reports(runtime)
+    assert _active(runtime, storage)[1] == before_retry
+    retried = publication.publish_reports(runtime)
+    assert retried["pending_reports"] == 0
+    latest_pages = {entry["href"] for entry in _active(runtime, storage)[1]["reports"]}
+    assert latest_pages == (pages.keys() - {page["href"]}) | {"heating/2025-12-15.html"}
+    assert publication.publish_reports(runtime)["rendered_reports"] == 0

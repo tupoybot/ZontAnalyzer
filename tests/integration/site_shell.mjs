@@ -199,7 +199,9 @@ try {
   await jsonDirect.context.close(); passed++;
 
   const stableIndex = {version:1, manifest_key:"reports.json", latest_key:"latest.html",
-    reports:[{href:"daily/2026-09-26.html", html_key:"daily/2026-09-26.html", json_key:"daily/2026-09-26.json"}]};
+    reports:["daily/2026-09-26","seasonal/2026-12-01","heating/2026-10-05"].map(path => ({
+      href:path + ".html", html_key:path + ".html", json_key:path + ".json"
+    }))};
   const stable = await fixture({index:stableIndex});
   await stable.login();
   await stable.page.locator("#report").waitFor();
@@ -207,6 +209,14 @@ try {
   assert.equal(stable.requests.some(request => new URL(request.url).pathname.startsWith("/api/")), false,
     "static archive reads do not call application or YDB routes");
   await stable.context.close(); passed++;
+
+  for (const root of ["/", "/za/"]) {
+    const heating = await fixture({index:stableIndex});
+    await heating.login(root + "heating/2026-10-05.html");
+    await heating.page.locator("#report").waitFor();
+    assert.ok(heating.requests.some(r => new URL(r.url).pathname === "/objects/heating/2026-10-05.html"));
+    await heating.context.close(); passed++;
+  }
 
   const stableLatest = await fixture({index:stableIndex});
   await stableLatest.login("/");

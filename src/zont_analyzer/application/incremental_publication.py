@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 from zont_analyzer.adapters.ydb.publication import PublicationRepository, queue_metrics
 from zont_analyzer.domain import Report
 
+from .heating_season import VERSION as HEATING_VERSION
+from .heating_season import weekly_observation
 from .seasonal_overview import ALGORITHM_VERSION as SEASONAL_OVERVIEW_VERSION
 
 if TYPE_CHECKING:
@@ -132,7 +134,8 @@ def _entry(output: Path, report: Report) -> dict[str, Any]:
 def _enqueue(items: dict[str, dict[str, Any]], flags: int, now: datetime,
              predicate: Callable[[dict[str, Any]], bool] = lambda _: True) -> None:
     for item in items.values():
-        if predicate(item):
+        # Derived heating pages have no canonical report or telemetry job.
+        if item.get("kind") != "heating" and predicate(item):
             if not item["dirty"]:
                 item["queued"] = _micros(now)
             item["dirty"] |= flags | RENDER
@@ -353,8 +356,10 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     manifest_path = output / "reports.json"
     manifest_current = _cloud_object_current(cloud, meta_hint, "manifest") if cloud else (
                             meta_hint.get("manifest_stamp") == _stamp(manifest_path) and manifest_path.exists())
+    heating_ready = meta_hint.get("heating_view") == HEATING_VERSION and not meta_hint.get("heating_backfill")
     if (
-        not rebuild and upper == checkpoint and meta_hint.get("identity") == runtime.db.identity
+        not rebuild and heating_ready and not meta_hint.get("heating_pending")
+        and upper == checkpoint and meta_hint.get("identity") == runtime.db.identity
         and meta_hint.get("profiles") == profile_digest and meta_hint.get("config") == config_digest
         and meta_hint.get("ai_review") == review_digest and "count" in meta_hint
         and meta_hint.get("gas_validation_view") == gas_validation_view
@@ -405,7 +410,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     # A stable backlog needs only one bounded queue batch. Broad invalidations
     # and recovery still load the index so their dirty flags remain durable.
     partial = (
-        not rebuild and (upper == checkpoint or scoped_changes)
+        not rebuild and heating_ready and (upper == checkpoint or scoped_changes)
         and meta_hint.get("identity") == runtime.db.identity
         and meta_hint.get("profiles") == profile_digest and meta_hint.get("config") == config_digest
         and meta_hint.get("ai_review") == review_digest and "count" in meta_hint
@@ -494,7 +499,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 right = bounds.get("change_end", float("inf")) / 1_000_000
                 dependent_ids = {
                     item["report_id"] for item in items.values()
-                    if item["start"] <= right and item["end"] > left
+                    if item["kind"] != "heating" and item["start"] <= right and item["end"] > left
                     and (candidate := runtime.db.report(item["report_id"])) is not None
                     and report_depends_on_device(candidate, identifier, bounds.get("circuit_ids"))
                 }
@@ -538,7 +543,9 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     # Ordinary polls examine only sixteen paths and do no full archive walk.
     if not partial and cloud is None and not manifest_path.exists():
         for item in items.values():
-            if not (output / item["href"]).is_file() or not (output / item["href"]).with_suffix(".json").is_file():
+            if item["kind"] != "heating" and (
+                not (output / item["href"]).is_file() or not (output / item["href"]).with_suffix(".json").is_file()
+            ):
                 _enqueue({item["href"]: item}, RENDER, now)
                 item["entry"] = None
     if not partial and meta.get("profiles") != profile_digest:
@@ -561,6 +568,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
     meta["report_view"] = report_view
     meta["seasonal_overview_view"] = SEASONAL_OVERVIEW_VERSION
 
+    damaged_heating: set[str] = set()
     if not partial:
         hrefs = sorted(items)
         cursor = meta.get("audit", "")
@@ -575,7 +583,9 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
             else:
                 damaged = (item["json_stamp"] != _stamp(path.with_suffix(".json"))
                            or item["html_stamp"] != _stamp(path))
-            if damaged:
+            if damaged and item["kind"] == "heating":
+                damaged_heating.add(href)
+            elif damaged:
                 _enqueue({href: item}, RENDER, now)
         meta["audit"] = audit[-1] if len(audit) == AUDIT_SIZE else ""
 
@@ -583,6 +593,31 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
               max((item for item in items.values() if item["kind"] == "daily"),
                   key=lambda item: (item["start"], item["href"]), default=None))
     latest_href = latest["href"] if latest else ""
+    if not partial and meta.get("heating_view") != HEATING_VERSION:
+        # Refresh the archive entry points, never trigger a global view replay.
+        recent = sorted((item for item in items.values() if item["kind"] == "seasonal"),
+                        key=lambda item: item["start"], reverse=True)[:4]
+        refresh = {latest_href, *(item["href"] for item in recent)}
+        _enqueue(items, RENDER, now, lambda item: item["href"] in refresh)
+        meta["heating_view"] = HEATING_VERSION
+        meta["heating_pending"] = "1"
+    if not partial and not heating_ready:
+        # Only the migration reads old weekly exports. Do not fetch raw telemetry,
+        # AI texts from YDB or queue the weekly pages for republication.
+        missing = [item for item in items.values() if item["kind"] == "weekly" and item["entry"]
+                   and "_boiler" not in json.loads(item["entry"])]
+        for item in missing[:8]:
+            saved = _published_report(item, output, cloud)
+            if (saved is None or saved.id != item["report_id"] or saved.kind != "weekly"
+                    or saved.period_start.timestamp() != item["start"] or saved.period_end.timestamp() != item["end"]
+                    or _micros(saved.generated_at) != item["generated"]):
+                _enqueue({item["href"]: item}, RENDER, now)
+                continue
+            item["entry"] = json.dumps({**json.loads(item["entry"]), "_boiler": weekly_observation(saved)})
+        if len(missing) > 8:
+            meta["heating_backfill"] = "1"
+        else:
+            meta.pop("heating_backfill", None)
     if latest_href and meter_days:
         form_hrefs.add(latest_href)
     if form_hrefs:
@@ -591,7 +626,7 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         meta.get("latest_stamp") != _stamp(output / "latest.html"))
     if latest and latest_missing:
         _enqueue(items, RENDER, now, lambda item: item["href"] == latest_href)
-    if partial and not any(item["dirty"] for item in items.values()):
+    if partial and not meta.get("heating_pending") and not any(item["dirty"] for item in items.values()):
         pending, _ = repository.pending_count()
         if pending == 0:
             meta["checkpoint"] = str(upper)
@@ -643,11 +678,13 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 requeued.pop(item["href"], None)
                 continue
             if report.kind == "seasonal":
+                from .comparison_context import ensure_calendar_comparisons
                 from .seasonal_overview import ensure_seasonal_overview
 
                 report = ensure_seasonal_overview(
                     runtime.db, report, force=bool(item["dirty"] & SEASONAL_REFRESH),
                 )
+                report = ensure_calendar_comparisons(runtime.db, report)
             if item["dirty"] & SETTINGS:
                 from .settings_history import refresh_settings_history
 
@@ -695,6 +732,9 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                 pub._write_changed(html_path, html)
                 pub._write_changed(json_path, report.model_dump_json(indent=2) + "\n")
                 entry, html_stamp, json_stamp = _entry(output, report), _stamp(html_path), _stamp(json_path)
+            if report.kind == "weekly":
+                entry["_boiler"] = weekly_observation(report)
+                meta["heating_pending"] = "1"
             lo, hi = _windows(report)
             item.update(dirty=0, entry=json.dumps(entry),
                         digest=_digest(report.model_dump(mode="json")), lo=lo, hi=hi,
@@ -724,6 +764,35 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
                    key=lambda row: (row["kind"], row["start"])) if item["entry"] is not None]
         manifest_changed = any(previous.get(href, {}).get("entry") != item["entry"]
                                for href, item in items.items()) or bool(previous.keys() - items.keys())
+    if partial:
+        unpublished = (int(old_meta["unpublished_count"])
+                       + sum(item["entry"] is None for item in items.values())
+                       - sum(item["entry"] is None for item in previous.values()))
+        if unpublished < 0:
+            raise ValueError("publication unpublished count became negative")
+    else:
+        unpublished = sum(item["entry"] is None for item in items.values())
+    meta["unpublished_count"] = str(unpublished)
+    rendered_heating = 0
+    if (meta.get("heating_pending") or damaged_heating) and not unpublished and not meta.get("heating_backfill"):
+        from .heating_publication import publish_heating_pages
+
+        heating_hrefs = {entry["href"] for entry in entries if entry["kind"] == "heating"}
+        if partial and heating_hrefs:
+            old_pages = repository.items_by_href(heating_hrefs)
+            previous.update(old_pages)
+            items.update(old_pages)
+        rendered_heating, more = publish_heating_pages(
+            entries, items, timezone=runtime.config.home.effective_timezone, output=output, now=now,
+            cloud=cloud, fence=fence, damaged=damaged_heating,
+        )
+        manifest_changed |= bool(rendered_heating or heating_hrefs - items.keys())
+        if more:
+            meta["heating_pending"] = "1"
+        else:
+            meta.pop("heating_pending", None)
+    for entry in entries:
+        entry.pop("_boiler", None)
     if cloud:
         meta["storage_target"] = storage_target
         meta["storage_layout"] = "period-v1"
@@ -748,15 +817,6 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         meta["latest_stamp"] = _stamp(output / "latest.html")
     meta["checkpoint"] = str(upper)
     meta["count"] = str(len(entries))
-    if partial:
-        unpublished = (int(old_meta["unpublished_count"])
-                       + sum(item["entry"] is None for item in items.values())
-                       - sum(item["entry"] is None for item in previous.values()))
-        if unpublished < 0:
-            raise ValueError("publication unpublished count became negative")
-    else:
-        unpublished = sum(item["entry"] is None for item in items.values())
-    meta["unpublished_count"] = str(unpublished)
     meta["unpublished_basis"] = _unpublished_basis(meta)
     meta["latest_report_id"] = latest["report_id"] if latest else ""
     fence()
@@ -769,7 +829,8 @@ def _run(repository: PublicationRepository, runtime: Runtime, output: Path, now:
         sum(bool(item["dirty"]) for item in items.values()),
         min((item["queued"] for item in items.values() if item["dirty"]), default=None),
     )
-    return {"reports": len(entries), "rendered_reports": rendered,
+    return {"reports": len(entries), "rendered_reports": rendered, "rendered_heating_reports": rendered_heating,
+            "heating_pending": bool(meta.get("heating_pending")),
             "queue_metrics": queue_metrics(meta),
             "pending_reports": pending,
             "pending_oldest_timestamp_seconds": oldest / 1_000_000 if oldest is not None else None,

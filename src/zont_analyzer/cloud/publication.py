@@ -16,11 +16,12 @@ from zont_analyzer.domain import Report
 
 if TYPE_CHECKING:
     from zont_analyzer.adapters.ydb.publication import PublicationRepository
+    from zont_analyzer.application.heating_season import HeatingReport
     from zont_analyzer.cloud.object_storage import ObjectStorage
 
 SITE_INDEX_KEY = "site-index.json"
 SITE_INDEX_ATTEMPTS = 3
-REPORT_HREF = re.compile(r"(?:daily|weekly|monthly|seasonal)/\d{4}-\d{2}-\d{2}\.html\Z")
+REPORT_HREF = re.compile(r"(?:daily|weekly|monthly|seasonal|heating)/\d{4}-\d{2}-\d{2}\.html\Z")
 
 
 class CloudPublication:
@@ -106,7 +107,7 @@ class CloudPublication:
         body = (html + f"\n<!-- zont-publication-generation:{uuid4()} -->\n").encode("utf-8")
         return self._replace(key, body, "text/html; charset=utf-8", fence)
 
-    def report(self, report: Report, href: str, html: str, now: datetime, *,
+    def report(self, report: Report | HeatingReport, href: str, html: str, now: datetime, *,
                fence: Callable[[], None]) -> tuple[dict[str, Any], str, str]:
         if not REPORT_HREF.fullmatch(href):
             raise ValueError("invalid report publication path")

@@ -6,14 +6,15 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from statistics import median
-from typing import Any
-from zoneinfo import ZoneInfo
+from typing import Any, TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from zont_analyzer.adapters.ydb.application import Database
 from zont_analyzer.analytics.evidence import EvidenceMetric
+from zont_analyzer.application.calendar_comparison import CalendarDay, calendar_comparison, calendar_day
 from zont_analyzer.application.period_comparison import ComparisonWindow, compare_periods, select_baseline
 from zont_analyzer.domain import Report
-from zont_analyzer.domain.periods import Period, calendar_period, season_period
+from zont_analyzer.domain.periods import SEASONS, Period, Season, SeasonBoundaries, calendar_period, season_period
 
 COMFORT = {
     "time_above_target_band_pct",
@@ -22,6 +23,7 @@ COMFORT = {
     "dhw_mean_recovery_minutes",
     "dhw_long_heating_return_count",
 }
+_Sample = TypeVar("_Sample")
 
 
 def _when(value: Any) -> datetime:
@@ -96,6 +98,16 @@ def window_from_report(report: Report, *, label: str = "") -> ComparisonWindow:
     )
 
 
+def _spread_sample(rows: list[_Sample], limit: int) -> list[_Sample]:
+    if limit <= 0:
+        return []
+    if len(rows) <= limit:
+        return rows
+    if limit == 1:
+        return rows[-1:]
+    return [rows[round(index * (len(rows) - 1) / (limit - 1))] for index in range(limit)]
+
+
 def daily_history(
     db: Database,
     start: datetime,
@@ -103,14 +115,23 @@ def daily_history(
     *,
     limit: int = 32,
     exclude_report_id: str | None = None,
+    timezone: str | None = None,
 ) -> list[Report]:
     """Evenly spread days; load at most 32 canonical reports, never arbitrary raw telemetry."""
-    rows = list(db.daily_report_catalogue(start, end))
+    rows = list(db.daily_report_catalogue(start, end, timezone=timezone)) if timezone else (
+        list(db.daily_report_catalogue(start, end))
+    )
     if exclude_report_id is not None:
         rows = [row for row in rows if str(row[0]) != exclude_report_id]
-    if len(rows) > limit:
-        rows = [rows[round(index * (len(rows) - 1) / (limit - 1))] for index in range(limit)]
-    return [report for row in rows if (report := db.report(str(row[0]))) is not None]
+    reports = [report for row in _spread_sample(rows, limit) if (report := db.report(str(row[0]))) is not None]
+    if timezone:
+        # A local calendar comparison uses each complete day only once.
+        unique: dict[datetime, Report] = {}
+        for report in sorted(reports, key=lambda report: report.generated_at):
+            if report.generated_at >= report.period_end:
+                unique[report.period_start] = report
+        return sorted(unique.values(), key=lambda report: report.period_start)
+    return reports
 
 
 def house_context(reports: list[Report]) -> dict[str, Any]:
@@ -176,6 +197,100 @@ def house_context(reports: list[Report]) -> dict[str, Any]:
     }
 
 
+def _calendar_season_baselines(
+    period: Period, boundaries: SeasonBoundaries,
+) -> tuple[list[tuple[str, Period]], list[tuple[str, Period]]]:
+    assert period.year is not None and period.season is not None
+    year = period.year
+
+    def previous(label: str, selected_year: int, season: Season) -> tuple[str, Period]:
+        return label, season_period(selected_year, season, period.timezone, boundaries, as_of=period.start)
+
+    annual = previous("Тот же сезон год назад", year - 1, period.season)
+    match period.season:
+        case "autumn":
+            shoulder = previous("Эта весна", year, "spring")
+            return [annual, shoulder], [shoulder, ("Прошлая осень", annual[1])]
+        case "spring":
+            return [annual, previous("Предыдущая осень", year - 1, "autumn")], [annual]
+        case "winter":
+            return [annual], [previous("Предыдущая осень", year - 1, "autumn"),
+                              previous("Предыдущая весна", year - 1, "spring")]
+        case _:
+            return [annual], [annual]
+
+
+def _sample_season_baselines(
+    db: Database, period: Period, baselines: list[tuple[str, Period]],
+) -> dict[datetime, list[Report]]:
+    sampled: dict[datetime, list[Report]] = {}
+    for _, baseline in baselines:
+        if baseline.start not in sampled:
+            limit = 16 if period.season == "spring" or (
+                period.season == "winter" and baseline.season != "winter"
+            ) else 32
+            sampled[baseline.start] = daily_history(
+                db, baseline.start, baseline.observed_end, limit=limit, timezone=period.timezone,
+            )
+    return sampled
+
+
+def _calendar_comparisons(
+    period: Period,
+    baselines: list[tuple[str, Period]],
+    sampled: dict[datetime, list[Report]],
+    current: list[CalendarDay],
+    interventions: list[datetime],
+) -> list[dict[str, Any]]:
+    return [
+        calendar_comparison(
+            label, baseline, period,
+            [calendar_day(day, window_from_report(day)) for day in sampled[baseline.start]],
+            current, interventions=interventions,
+        )
+        for label, baseline in baselines
+    ]
+
+
+def ensure_calendar_comparisons(db: Database, report: Report) -> Report:
+    """Supply the missing calendar block from bounded saved daily evidence."""
+    if report.kind != "seasonal" or "calendar_season_comparisons" in report.context:
+        return report
+    saved_boundaries = report.context.get("season_boundaries")
+    if not isinstance(saved_boundaries, dict) or not set(SEASONS).issubset(saved_boundaries):
+        return report
+    try:
+        boundaries = SeasonBoundaries.model_validate(saved_boundaries)
+        period = Period.model_validate(report.context.get("period"))
+        if (period.kind != "seasonal" or period.year is None or period.season is None
+                or period.timezone != report.timezone or period.start != report.period_start
+                or report.period_end not in {period.end, period.observed_end}):
+            return report
+        expected = season_period(period.year, period.season, period.timezone, boundaries, as_of=period.observed_end)
+        if (expected.start, expected.end) != (period.start, period.end):
+            return report
+        baselines, _ = _calendar_season_baselines(period, boundaries)
+    except (ValueError, ZoneInfoNotFoundError):
+        return report
+
+    sampled = _sample_season_baselines(db, period, baselines)
+    current: list[CalendarDay] = []
+    interventions: list[datetime] = []
+    if any(sampled.values()):
+        days = daily_history(db, period.start, period.observed_end, limit=16, timezone=period.timezone)
+        current = [calendar_day(day, window_from_report(day)) for day in days]
+        if current:
+            interventions = [
+                _when(item["temporal_boundary"])
+                for item in db.intervention_history(limit=100, before=period.observed_end)
+            ]
+    comparisons = _calendar_comparisons(period, baselines, sampled, current, interventions)
+    refreshed = report.model_copy(update={"context": {**report.context, "calendar_season_comparisons": comparisons}})
+    if not db.reports.replace_context(report, refreshed):
+        raise RuntimeError("report changed during calendar comparison refresh; retry publication")
+    return refreshed
+
+
 def build_comparison_context(
     db: Database,
     report: Report,
@@ -185,7 +300,10 @@ def build_comparison_context(
     analyze_window: Callable[[datetime, datetime], Report],
 ) -> dict[str, Any]:
     history_start = min(period.start, period.observed_end - timedelta(days=28))
-    history = daily_history(db, history_start, period.observed_end, exclude_report_id=report.id)
+    calendar_timezone = period.timezone if period.kind == "seasonal" and period.year and period.season else None
+    history = daily_history(
+        db, history_start, period.observed_end, exclude_report_id=report.id, timezone=calendar_timezone,
+    )
     context: dict[str, Any] = {
         "house_context": house_context(history),
         "period_comparisons": [],
@@ -248,6 +366,7 @@ def build_comparison_context(
             outcome["prediction_status"] = "unknown: original pre-intervention report revision unavailable"
         outcome["owner_note"] = item.get("owner_note")
     baselines: list[tuple[str, Period]] = []
+    calendar_baselines: list[tuple[str, Period]] = []
     if period.kind in {"weekly", "monthly"}:
         previous = calendar_period(
             "weekly" if period.kind == "weekly" else "monthly",
@@ -256,29 +375,30 @@ def build_comparison_context(
         )
         baselines.append(("Предыдущая неделя" if period.kind == "weekly" else "Предыдущий месяц", previous))
     elif period.kind == "seasonal" and period.year and period.season:
-        pairs = (
-            [("Эта весна", period.year, "spring"), ("Прошлая осень", period.year - 1, "autumn")]
-            if period.season == "autumn"
-            else [("Предыдущая осень", period.year - 1, "autumn"), ("Предыдущая весна", period.year - 1, "spring")]
-            if period.season == "winter"
-            else [("Тот же сезон год назад", period.year - 1, period.season)]
+        calendar_baselines, baselines = _calendar_season_baselines(period, boundaries)
+    if not baselines:
+        return context
+    if calendar_timezone and history_start == period.start:
+        current_days = _spread_sample(history, 16)
+    else:
+        current_days = daily_history(db, period.start, period.observed_end, limit=16, timezone=calendar_timezone)
+    current_windows = [window_from_report(day) for day in current_days]
+    # Keep the existing payload-read budget for each season, sharing the
+    # sampled reports between legacy comparisons and the calendar display.
+    sampled_baselines: dict[datetime, list[Report]] = {}
+    if calendar_baselines:
+        sampled_baselines = _sample_season_baselines(db, period, [*calendar_baselines, *baselines])
+        current_calendar_days = [
+            calendar_day(day, window) for day, window in zip(current_days, current_windows, strict=True)
+        ]
+        context["calendar_season_comparisons"] = _calendar_comparisons(
+            period, calendar_baselines, sampled_baselines, current_calendar_days, times,
         )
-        for label, year, season in pairs:
-            baselines.append(
-                (
-                    label,
-                    season_period(
-                        year,
-                        season,  # type: ignore[arg-type]
-                        report.timezone,
-                        boundaries,
-                        as_of=period.start,
-                    ),
-                )
-            )
-    current_days = daily_history(db, period.start, period.observed_end, limit=16)
     for label, baseline in baselines:
-        before_days = daily_history(db, baseline.start, baseline.observed_end, limit=32)
+        before_days = sampled_baselines.get(baseline.start)
+        if before_days is None:
+            before_days = daily_history(db, baseline.start, baseline.observed_end, limit=32)
+        before_windows = [window_from_report(day) for day in before_days]
         comparison_item: dict[str, Any] = {
             "label": label,
             "baseline_period": baseline.model_dump(mode="json"),
@@ -287,9 +407,8 @@ def build_comparison_context(
         }
         context["period_comparisons"].append(comparison_item)
         pairs_found: list[dict[str, Any]] = []
-        for current in reversed(current_days):
-            target = window_from_report(current)
-            selected = select_baseline(target, [window_from_report(value) for value in before_days])
+        for target in reversed(current_windows):
+            selected = select_baseline(target, before_windows)
             if selected:
                 pairs_found.append(
                     compare_periods(selected, target, interventions=times, timezone=report.timezone).model_dump(

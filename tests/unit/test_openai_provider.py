@@ -26,6 +26,8 @@ def test_seasonal_packet_preserves_months_and_one_gas_total_without_chart_series
     assert [row["gas_volume_m3"] for row in result["months"]] == [3, 0]
     assert "slices" in money
     assert "seasonal_overview" not in json.dumps(packet)
+    enriched = {**context, "calendar_season_comparisons": [{"days": "x" * 100_000}], "boiler_heating": {"known": 168}}
+    assert analysis_packet(quality={}, metrics=[], events=[], period={"kind": "seasonal"}, context=enriched) == packet
 
 
 def _recommendation(*, action: str) -> _StructuredRecommendation:

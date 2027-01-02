@@ -757,6 +757,30 @@ def _state_intervals(
     return result
 
 
+def boiler_heating_hours(states: list[StateSample], start: datetime, end: datetime) -> dict[str, float]:
+    """Integrate observed boiler modes independently of comfort/transition exclusions."""
+    heating = flame = dhw = known = 0.0
+    first, last = end, start
+    for left, right, state in _state_intervals(_normalise_states(states), start, end):
+        ch, hot, burning = (flag in state.flags for flag in ("ch", "dhw", "fl"))
+        if (ch and hot) or (burning and not ch and not hot):
+            continue
+        seconds = (right - left).total_seconds()
+        known += seconds
+        if hot:
+            dhw += seconds
+        if ch:
+            heating += seconds
+            first, last = min(first, left), max(last, right)
+            if burning:
+                flame += seconds
+    return {
+        "known": known / 3600, "heating": heating / 3600, "flame": flame / 3600, "dhw": dhw / 3600,
+        "first": (first - start).total_seconds() / 3600 if heating else 0,
+        "last": (last - start).total_seconds() / 3600,
+    }
+
+
 def _percentile(values: list[float], fraction: float) -> float | None:
     if not values:
         return None

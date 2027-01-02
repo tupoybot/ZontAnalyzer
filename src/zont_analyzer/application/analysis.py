@@ -786,6 +786,8 @@ class AnalysisService:
             transition_windows=transition_windows, inactive_windows=inactive_windows,
             noise_windows=flame_noise_windows, events=events,
         )
+        if kind == "weekly":
+            control_context["boiler_heating"] = control_context["temporal_evidence"].pop("boiler_heating")
         if temperature_interpretation:
             control_context["temperature_above_setpoint_interpretation"] = temperature_interpretation
         events.sort(key=lambda item: item.started_at)
@@ -1136,6 +1138,10 @@ class AnalysisService:
             min_coverage_pct=self.config.analysis.minimum_quality_score * 100,
         )
         result = packet.model_dump(mode="json", exclude_none=True)
+        if period_id.startswith("weekly:"):
+            from zont_analyzer.analytics.evidence import boiler_heating_hours
+
+            result["boiler_heating"] = boiler_heating_hours(states, start, end)
         result["heating_source_windows"] = [window.model_dump(mode="json", exclude_none=True)
                                             for window in heating_windows]
         return result

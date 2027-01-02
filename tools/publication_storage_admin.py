@@ -22,7 +22,7 @@ from zont_analyzer.cloud.publication import CloudPublication
 
 LEGACY_KEY = re.compile(r"publication/(?:reports/[a-f0-9]{64}\.(?:html|json)|"
                         r"manifests/[a-f0-9]{64}\.json|latest/[a-f0-9]{64}\.html)\Z")
-REPORT_KEY = re.compile(r"(daily|weekly|monthly|seasonal)/(\d{4}-\d{2}-\d{2})\.(html|json)\Z")
+REPORT_KEY = re.compile(r"(daily|weekly|monthly|seasonal|heating)/(\d{4}-\d{2}-\d{2})\.(html|json)\Z")
 STABLE_META_KEYS = {"site-index.json", "reports.json", "latest.html"}
 LEASE_SECONDS = 120
 

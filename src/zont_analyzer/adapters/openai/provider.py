@@ -625,9 +625,10 @@ def analysis_packet(
 ) -> dict[str, Any]:
     """Build a deterministic, bounded input without cutting JSON text in-place."""
 
-    # The chart's daily series duplicates the underlying facts. Seasonal AI uses the bounded monthly summary.
+    # Display-only series and matched day pairs never expand the model input.
     canonical_context = _json_value({
-        key: value for key, value in (context or {}).items() if key != "seasonal_overview"
+        key: value for key, value in (context or {}).items()
+        if key not in {"seasonal_overview", "boiler_heating", "calendar_season_comparisons"}
     })
     if isinstance(canonical_context, dict):
         for gas_key in ("gas", "gas_savings"):

@@ -328,6 +328,7 @@ align-items:center}
 .archive-period-tabs,.archive-day-actions,.archive-month-controls{display:flex;
 gap:5px;
 align-items:center}
+.archive-period-tabs{flex-wrap:wrap}
 .archive-period-tabs button[aria-selected=true]{background:var(--accent);
 color:var(--on-accent);
 border-color:var(--accent)}

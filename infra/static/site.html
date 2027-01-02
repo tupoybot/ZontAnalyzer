@@ -39,8 +39,8 @@
     const pausedKey = "zont.oidc.paused";
     const redirectUri = location.origin + "/auth/callback";
     const maxAge = 600000;
-    const reportPath = /^(?:daily|weekly|monthly|seasonal)\/\d{4}-\d{2}-\d{2}\.(?:html|json)$/;
-    const stableKey = /^(?:daily|weekly|monthly|seasonal)\/\d{4}-\d{2}-\d{2}\.(?:html|json)$/;
+    const reportPath = /^(?:daily|weekly|monthly|seasonal|heating)\/\d{4}-\d{2}-\d{2}\.(?:html|json)$/;
+    const stableKey = /^(?:daily|weekly|monthly|seasonal|heating)\/\d{4}-\d{2}-\d{2}\.(?:html|json)$/;
     const legacyKey = (value, kind, extension) => typeof value === "string"
       && new RegExp("^publication/" + kind + "/[a-f0-9]{64}\\." + extension + "$").test(value);
     const isManifestKey = value => value === "reports.json" || legacyKey(value, "manifests", "json");

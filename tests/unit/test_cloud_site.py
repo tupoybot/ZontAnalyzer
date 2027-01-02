@@ -33,6 +33,18 @@ def test_site_uses_only_committed_objects_and_never_renders(monkeypatch):
                  '/daily/%2e%2e/latest.html', 'https://evil.invalid/latest.html']:
         assert site.serve(runtime, path)[0] == 404
     assert site.serve(runtime, '/monthly/2026-01-01.html')[0] == 404
+    # Heating pages and JSON use the same committed-index lookup and strict date path.
+    objects['manifests/active.json'] = json.dumps({'reports': [
+        {'href': 'heating/2026-09-01.html', 'html_key': 'heating/2026-09-01.html',
+         'json_key': 'heating/2026-09-01.json'},
+    ]}).encode()
+    objects['heating/2026-09-01.html'] = b'<html>heating</html>'
+    objects['heating/2026-09-01.json'] = b'{"heating":true}'
+    assert site.serve(runtime, '/heating/2026-09-01.html')[1] == b'<html>heating</html>'
+    assert site.serve(runtime, '/za/heating/2026-09-01.json')[1] == b'{"heating":true}'
+    assert site.serve(runtime, '/heating/2026-02-31.html')[0] == 404
+    objects['manifests/active.json'] = json.dumps({'reports': [{'href': 'daily/2026-09-01.html',
+        'html_key': 'reports/complete.html', 'json_key': 'reports/complete.json'}]}).encode()
     del objects['reports/complete.html']
     with pytest.raises(StorageError, match='missing'):
         site.serve(runtime, '/daily/2026-09-01.html')

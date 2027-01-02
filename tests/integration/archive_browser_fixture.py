@@ -79,7 +79,8 @@ with patch("zont_analyzer.application.gas.GasService.refresh", lambda self, repo
         if not result["pending_reports"]:
             break
     assert result["pending_reports"] == 0
-assert result["reports"] == 12
+# Three sparse weeks also expose the heating page explaining the gaps.
+assert result["reports"] == 13
 
 # Render large values through the real template, without changing stored reports.
 layout_report = report.model_copy(deep=True)

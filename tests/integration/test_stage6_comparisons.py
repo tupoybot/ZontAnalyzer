@@ -7,13 +7,19 @@ import pytest
 from tests.ydb_support import make_database, seed_samples
 from zont_analyzer.adapters.ydb.application import Database
 from zont_analyzer.application.analysis import AnalysisService
-from zont_analyzer.application.comparison_context import build_comparison_context, window_from_report
+from zont_analyzer.application.calendar_comparison import request_observation
+from zont_analyzer.application.comparison_context import (
+    build_comparison_context,
+    ensure_calendar_comparisons,
+    window_from_report,
+)
 from zont_analyzer.application.period_comparison import select_baseline
 from zont_analyzer.application.period_schedule import schedule_signature
 from zont_analyzer.config import AppConfig
 from zont_analyzer.domain import MetricValue, Prediction, QualityResult, Report, TelemetryPoint
 from zont_analyzer.domain.periods import SeasonBoundaries, calendar_period, season_period
 from zont_analyzer.reports import render_text
+from zont_analyzer.reports.period_context import render_season_comparisons
 
 
 def _report(
@@ -173,6 +179,197 @@ def test_season_pairs_house_context_and_missing_history_are_explicit(tmp_path: P
     winter_report = _season_report(winter.start, winter.end, year=2027, season="winter")
     missing = build_comparison_context(db, winter_report, winter, boundaries=boundaries, analyze_window=no_analysis)
     assert any(item["label"] == "Предыдущая осень" for item in missing["period_comparisons"])
+    comparison = missing["calendar_season_comparisons"][0]
+    assert comparison["baseline_period"]["season"] == "winter"
+    assert comparison["baseline_period"]["start"] == "2025-12-01T00:00:00Z"
+    assert comparison["baseline_period"]["end"] == "2026-03-01T00:00:00Z"
+    assert comparison["unavailable_reason"]
+
+
+def _calendar_fixture(day: date, *, outdoor: float, room: float, active: float | None) -> Report:
+    report = _report(datetime.combine(day, datetime.min.time(), tzinfo=UTC), outdoor=outdoor)
+    evidence = report.context["temporal_evidence"]
+    evidence["signals"]["control_temperature"]["identity"] = "room-sensor"
+    evidence["signals"]["outdoor_temperature"] = {"identity": "outdoor-sensor"}
+    evidence["quality"]["control_temperature"] = {"mean": room, "coverage_pct": 96}
+    if active is not None:
+        report.context["regulation_facts"] = {"circuits": [{
+            "period_start": report.period_start.isoformat(),
+            "period_end": report.period_end.isoformat(),
+            "scope": "heating-circuit",
+            "metrics": {"observed_request_active_seconds": {
+                "value": active, "denominator": 72_000, "denominator_unit": "seconds",
+            }},
+        }]}
+    return report
+
+
+@pytest.mark.ydb
+def test_archived_calendar_comparison_pairs_winter_across_years_and_persists(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    boundaries = SeasonBoundaries(winter="12-10", spring="03-05")
+    winter = season_period(2027, "winter", "UTC", boundaries, as_of=datetime(2027, 1, 3, tzinfo=UTC))
+    archived = _season_report(winter.start, winter.observed_end, year=2027, season="winter")
+    archived.context.update(
+        period=winter.model_dump(mode="json"),
+        season_boundaries=boundaries.model_dump(),
+        seasonal_overview={"retained": True}, period_comparisons=[{"label": "Прежнее сравнение"}],
+    )
+    archived.ai_used = True
+    before = _calendar_fixture(date(2025, 12, 12), outdoor=-5, room=21, active=18_000)
+    after = _calendar_fixture(date(2026, 12, 12), outdoor=-4, room=22, active=36_000)
+    for saved in (before, after, archived):
+        _save(db, saved)
+
+    refreshed = ensure_calendar_comparisons(db, archived)
+    comparison, = refreshed.context["calendar_season_comparisons"]
+    assert comparison["baseline_period"]["start"] == "2025-12-10T00:00:00Z"
+    assert comparison["baseline_period"]["end"] == "2026-03-05T00:00:00Z"
+    assert comparison["current_period"]["observed_end"] == "2027-01-03T00:00:00Z"
+    pair, = comparison["matched_windows"]
+    assert (pair["before_start"], pair["after_start"]) == ("2025-12-12T00:00:00Z", "2026-12-12T00:00:00Z")
+    assert pair["status"] == "comparable"
+    request = next(metric for metric in pair["metrics"] if metric["name"] == "heating_request_time_pct")
+    assert (request["before"], request["after"]) == (25, 50)
+    assert refreshed.model_copy(update={"context": archived.context}) == archived
+    assert refreshed.context == {**archived.context, "calendar_season_comparisons": [comparison]}
+    assert db.report(archived.id) == refreshed
+    assert ensure_calendar_comparisons(db, refreshed) is refreshed
+    with pytest.raises(RuntimeError, match="report changed during calendar comparison refresh"):
+        ensure_calendar_comparisons(db, archived)
+
+
+def test_archived_calendar_comparison_skips_current_days_without_baseline() -> None:
+    boundaries = SeasonBoundaries()
+    winter = season_period(2027, "winter", "UTC", boundaries, as_of=datetime(2027, 1, 3, tzinfo=UTC))
+    archived = _season_report(winter.start, winter.observed_end, year=2027, season="winter")
+    archived.context["period"] = winter.model_dump(mode="json")
+
+    class Catalogue:
+        reads = 0
+        writes = 0
+
+        def daily_report_catalogue(self, start, end, *, timezone=None):
+            assert end <= winter.start
+            self.reads += 1
+            return []
+
+        def replace_context(self, original, refreshed):
+            assert original is archived
+            self.writes += 1
+            return True
+
+        @property
+        def reports(self):
+            return self
+
+    db = Catalogue()
+    assert ensure_calendar_comparisons(db, archived) is archived
+    archived.context["season_boundaries"] = SeasonBoundaries(winter="12-10").model_dump()
+    assert ensure_calendar_comparisons(db, archived) is archived
+    assert (db.reads, db.writes) == (0, 0)
+    archived.context["season_boundaries"] = boundaries.model_dump()
+    refreshed = ensure_calendar_comparisons(db, archived)
+    assert (db.reads, db.writes) == (1, 1)
+    comparison, = refreshed.context["calendar_season_comparisons"]
+    assert comparison["unavailable_reason"]
+    assert comparison["matched_windows"] == []
+
+
+def test_request_observation_binds_circuit_and_requires_the_report_interval() -> None:
+    report = _calendar_fixture(date(2026, 9, 2), outdoor=7, room=20, active=18_000)
+    circuit = report.context["regulation_facts"]["circuits"][0]
+    circuit.update(device_id="demo", circuit_id="1")
+    other_circuit = circuit | {"device_id": "other", "scope": "other-scope"}
+    report.context["regulation_facts"]["circuits"].append(other_circuit)
+    assert request_observation(report) is None
+
+    report.context["temporal_evidence"]["signals"]["target_temperature"]["identity"] = (
+        "demo/z3k_heating_circuit/z3k_heating_circuit:1/target_temperature"
+    )
+    assert request_observation(report) == (18_000, 72_000, "heating-circuit")
+
+    metric = circuit["metrics"]["observed_request_active_seconds"]
+    metric["denominator_unit"] = "count"
+    assert request_observation(report) is None
+    metric["denominator_unit"] = "seconds"
+    circuit["period_end"] = (report.period_end - timedelta(hours=1)).isoformat()
+    assert request_observation(report) is None
+
+
+@pytest.mark.parametrize(
+    ("season", "day", "other_season", "other_day"),
+    [
+        ("autumn", date(2026, 9, 2), "spring", date(2026, 3, 2)),
+        ("spring", date(2026, 3, 2), "autumn", date(2025, 9, 2)),
+    ],
+)
+def test_calendar_shoulder_seasons_match_weather_and_expose_measured_values(
+    season, day, other_season, other_day,
+) -> None:
+    reports = [
+        _calendar_fixture(other_day, outdoor=7, room=20, active=0),
+        _calendar_fixture(other_day + timedelta(days=1), outdoor=17, room=20, active=20_000),
+        _calendar_fixture(day, outdoor=8, room=21.5, active=18_000),
+        _calendar_fixture(day + timedelta(days=1), outdoor=8.5, room=21, active=None),
+        _calendar_fixture(day + timedelta(days=2), outdoor=7.1, room=22, active=36_000),
+    ]
+    report_by_id = {report.id: report for report in reports}
+
+    class Catalogue:
+        def daily_report_catalogue(self, start, end, *, timezone=None):
+            return [(report.id, report.period_start) for report in reports
+                    if start <= report.period_start < report.period_end <= end]
+
+        def report(self, report_id):
+            return report_by_id[report_id]
+
+        def intervention_history(self, **kwargs):
+            return []
+
+    boundaries = SeasonBoundaries()
+    period = season_period(2026, season, "UTC", boundaries, as_of=reports[-1].period_end)
+    current = _season_report(period.start, period.observed_end, year=2026, season=season)
+
+    def no_analysis(_start: datetime, _end: datetime) -> Report:
+        pytest.fail("season comparisons should only read saved daily reports")
+
+    current.context.update(build_comparison_context(
+        Catalogue(), current, period, boundaries=boundaries, analyze_window=no_analysis,
+    ))
+    annual, shoulder = current.context["calendar_season_comparisons"]
+    assert (annual["baseline_period"]["season"], annual["baseline_period"]["year"]) == (season, 2025)
+    assert annual["unavailable_reason"]
+    assert shoulder["baseline_period"]["season"] == other_season
+    assert len(shoulder["matched_windows"]) == 1
+    pair = shoulder["matched_windows"][0]
+    assert pair["status"] == "comparable"
+    assert pair["after_start"] == reports[-1].period_start.isoformat().replace("+00:00", "Z")
+    metrics = {metric["name"]: metric for metric in pair["metrics"]}
+    assert (metrics["heating_request_time_pct"]["before"],
+            metrics["heating_request_time_pct"]["after"]) == (0, 50)
+    assert metrics["heating_request_time_pct"]["after_coverage_pct"] == pytest.approx(83.333333)
+    assert (metrics["calendar_room_temperature_c"]["before"],
+            metrics["calendar_room_temperature_c"]["after"]) == (20, 22)
+    assert shoulder["current_period"]["observed_end"] == pair["after_end"]
+    assert shoulder["sample"]["current"] == {"elapsed_days": 4, "sampled_days": 3, "weather_ready_days": 3}
+    html = render_season_comparisons(current)
+    assert "Доля времени с запросом отопления" in html
+    assert "50 п. п." in html
+    assert "83.33%" in html
+    assert "Тот же сезон год назад" in html
+
+    del reports[-1].context["regulation_facts"]
+    del reports[2].context["regulation_facts"]
+    current.context.update(build_comparison_context(
+        Catalogue(), current, period, boundaries=boundaries, analyze_window=no_analysis,
+    ))
+    pair = current.context["calendar_season_comparisons"][1]["matched_windows"][0]
+    assert pair["status"] == "limited"
+    request = next(metric for metric in pair["metrics"] if metric["name"] == "heating_request_time_pct")
+    assert request["before"] == 0
+    assert request["after"] is None
+    assert "комнате" in render_season_comparisons(current)
 
 
 @pytest.mark.ydb

@@ -31,8 +31,8 @@ MAX_SITE_BYTES = 16_777_216
 MAX_INPUT_SECONDS = 5.0
 MAX_LOGIN_BYTES = 4096
 _HTML_SITE = re.compile(
-    r"\A/(?:|index\.html|latest\.html|(?:daily|weekly|monthly|seasonal)/\d{4}-\d{2}-\d{2}\.html"
-    r"|za/?|za/(?:index\.html|latest\.html|(?:daily|weekly|monthly|seasonal)/\d{4}-\d{2}-\d{2}\.html))\Z"
+    r"\A/(?:|index\.html|latest\.html|(?:daily|weekly|monthly|seasonal|heating)/\d{4}-\d{2}-\d{2}\.html"
+    r"|za/?|za/(?:index\.html|latest\.html|(?:daily|weekly|monthly|seasonal|heating)/\d{4}-\d{2}-\d{2}\.html))\Z"
 )
 logger = logging.getLogger(__name__)
 # Schema readiness is process-local; requests still open and close their own YDB driver.
