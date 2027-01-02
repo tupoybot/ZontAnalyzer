@@ -14,7 +14,15 @@ from zont_analyzer.analytics.evidence import EvidenceMetric
 from zont_analyzer.application.calendar_comparison import CalendarDay, calendar_comparison, calendar_day
 from zont_analyzer.application.period_comparison import ComparisonWindow, compare_periods, select_baseline
 from zont_analyzer.domain import Report
-from zont_analyzer.domain.periods import SEASONS, Period, Season, SeasonBoundaries, calendar_period, season_period
+from zont_analyzer.domain.periods import (
+    SEASONS,
+    Period,
+    Season,
+    SeasonBoundaries,
+    calendar_period,
+    midnight,
+    season_period,
+)
 
 COMFORT = {
     "time_above_target_band_pct",
@@ -263,12 +271,22 @@ def ensure_calendar_comparisons(db: Database, report: Report) -> Report:
         boundaries = SeasonBoundaries.model_validate(saved_boundaries)
         period = Period.model_validate(report.context.get("period"))
         if (period.kind != "seasonal" or period.year is None or period.season is None
-                or period.timezone != report.timezone or period.start != report.period_start
+                or period.start != report.period_start
                 or report.period_end not in {period.end, period.observed_end}):
             return report
         expected = season_period(period.year, period.season, period.timezone, boundaries, as_of=period.observed_end)
         if (expected.start, expected.end) != (period.start, period.end):
             return report
+        # A saved device zone can replace a regional name without moving
+        # a single local day. Compare every boundary, including DST changes.
+        if period.timezone != report.timezone:
+            local = ZoneInfo(period.timezone)
+            day = period.start.astimezone(local).date()
+            last = period.end.astimezone(local).date()
+            while day <= last:
+                if midnight(day, period.timezone) != midnight(day, report.timezone):
+                    return report
+                day += timedelta(days=1)
         baselines, _ = _calendar_season_baselines(period, boundaries)
     except (ValueError, ZoneInfoNotFoundError):
         return report

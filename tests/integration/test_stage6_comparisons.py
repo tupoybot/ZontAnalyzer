@@ -269,6 +269,10 @@ def test_archived_calendar_comparison_skips_current_days_without_baseline() -> N
     assert ensure_calendar_comparisons(db, archived) is archived
     assert (db.reads, db.writes) == (0, 0)
     archived.context["season_boundaries"] = boundaries.model_dump()
+    archived.timezone = "Etc/GMT-2"
+    assert ensure_calendar_comparisons(db, archived) is archived
+    assert (db.reads, db.writes) == (0, 0)
+    archived.timezone = "Etc/UTC"
     refreshed = ensure_calendar_comparisons(db, archived)
     assert (db.reads, db.writes) == (1, 1)
     comparison, = refreshed.context["calendar_season_comparisons"]
