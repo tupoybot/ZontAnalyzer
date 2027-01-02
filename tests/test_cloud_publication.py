@@ -516,7 +516,8 @@ def test_heating_archive_migrates_in_batches_repairs_and_tracks_corrected_weeks(
     assert "seasonal/2025-12-01.html" in pages
     page = pages["heating/2025-12-08.html"]
     assert page["end"] == "2026-01-19" and page["complete"]
-    assert "Отопительный сезон" in storage.objects[page["html_key"]].body.decode()
+    assert page["heating_years"] == "2025/2026"
+    assert "Отопительный сезон 2025/2026" in storage.objects[page["html_key"]].body.decode()
     assert not json.loads(storage.objects[page["json_key"]].body)["ai_used"]
     assert publication.publish_reports(runtime)["rendered_reports"] == 0
     del storage.objects[page["html_key"]]

@@ -194,7 +194,11 @@ def heating_seasons(entries: list[dict[str, Any]], timezone: str) -> list[dict[s
         end = date.fromisoformat(weeks[right - 1]["start"]) + WEEK
         starts = status != "insufficient" and left > 0 and weeks[left - 1]["state"] != "missing"
         ends = status == "ended" and weeks[right - 1]["state"] != "missing"
+        # The July convention names the winter even if history starts in
+        # January. It never splits, starts or ends a measured episode.
+        year = start.year - int(start.month < 7)
         result.append({
+            "years": f"{year}/{year + 1}" if status != "insufficient" else None,
             "observed_start": start.isoformat(), "observed_end": end.isoformat(),
             "status": "uncertain" if status == "ended" and not ends else status,
             "start": start.isoformat() if starts else None, "end": end.isoformat() if ends else None,

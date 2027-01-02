@@ -56,6 +56,7 @@ def publish_heating_pages(
             }
         entry["start_known"] = data["start"] is not None
         entry["heating_status"] = data["status"]
+        entry["heating_years"] = data["years"]
         items[href] = {
             "href": href, "report_id": f"heating:{data['observed_start']}", "kind": "heating",
             "start": int(report.period_start.timestamp()), "end": int(report.period_end.timestamp()),

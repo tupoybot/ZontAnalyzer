@@ -351,7 +351,10 @@ _ARCHIVE_NAVIGATION_SCRIPT = r"""
       const boundaries = `${first} — ${formatBoundary(last.toISOString().slice(0, 10))}`;
       const partial = item.complete === false ? " · промежуточный" : "";
       const season = {spring: "Весна", summer: "Лето", autumn: "Осень", winter: "Зима"}[item.season];
-      const label = `${season ? season + ": " : ""}${boundaries}${partial}`;
+      const years = item.kind === "heating" && typeof item.heating_years === "string"
+        && /^\d{4}\/\d{4}$/.test(item.heating_years) ? item.heating_years : "";
+      const label = `${years ? "Отопительный сезон " + years + " · " : ""}${season ? season + ": " : ""}` +
+        `${boundaries}${partial}`;
       return `<li><a href="${directUrl(item)}"${selected}>${label}</a></li>`;
     }).join("")}</ul>`;
   }

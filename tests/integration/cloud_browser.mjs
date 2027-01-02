@@ -83,6 +83,11 @@ try {
       await page.locator(`[data-archive-kind="${kind}"]`).click();
       await page.waitForURL(`${base}/${hrefs[kind]}`, { waitUntil: "networkidle" });
       assert.equal(await page.locator(`[data-archive-kind="${kind}"]`).getAttribute("aria-selected"), "true");
+      if (kind === "heating") {
+        assert.equal(await page.locator("h1").textContent(), "Отопительный сезон 2026/2027");
+        await page.locator(".archive-picker > summary").click();
+        assert.match(await page.locator(".archive-periods a").first().innerText(), /^Отопительный сезон 2026\/2027/);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
         `${kind} must fit ${width}px viewport`);
     }

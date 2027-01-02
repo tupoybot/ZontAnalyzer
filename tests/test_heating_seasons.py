@@ -50,6 +50,9 @@ def test_boiler_activity_includes_burner_pauses_and_excludes_hot_water_ambiguity
 def test_new_year_and_short_thaw_do_not_split_the_season_and_histories_compare() -> None:
     series = weeks(0, 10, 10, 20, 0, 1, 56, 6, 3, 0, 3, *([0] * 40), 20, 30, 50)
     past, current = heating_seasons(series, "UTC")
+    assert (past["years"], current["years"], current["previous"][0]["years"]) == (
+        "2026/2027", "2027/2028", "2026/2027",
+    )
     assert (past["start"], past["start_confirmed_at"]) == ("2026-12-14", "2027-01-04")
     assert (past["end"], past["end_confirmed_at"]) == ("2027-02-01", "2027-02-22")
     assert past["duration_days"] == 49
@@ -79,6 +82,7 @@ def test_candidate_after_closed_season_is_visible_without_claiming_another_start
     closed, trial = heating_seasons(series, "UTC")
     assert closed["status"] == "ended"
     assert trial["status"] == "insufficient" and trial["start_confirmed_at"] is None
+    assert trial["years"] is None
     assert trial["previous"][0]["end"] == closed["end"]
     assert len(heating_seasons(weeks(0, 20, 30, 40, 0, 1, 0, 0, 60, 30, 0, 0, 0), "UTC")) == 1
 
@@ -102,6 +106,7 @@ def test_gaps_break_confirmation_and_do_not_create_cold_or_warm_weeks() -> None:
     season, = heating_seasons(entries, "UTC")
     assert season["start"] is None and season["end"] is None and season["duration_days"] is None
     assert season["observed_start"] == "2027-01-04" and season["end_confirmed_at"] is not None
+    assert season["years"] == "2026/2027"
     before, after = heating_seasons(weeks(30, 30, 40, None, None, None, 30, 40, 50), "UTC")
     assert before["status"] == "uncertain" and before["end"] is None
     assert after["start"] is None and after["status"] == "ongoing"

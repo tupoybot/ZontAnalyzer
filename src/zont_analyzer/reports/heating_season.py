@@ -269,7 +269,8 @@ def _season_history(previous: list[dict[str, Any]]) -> str:
     for season in previous[:3]:
         status = _STATUS.get(str(season.get("status")), _STATUS["insufficient"])
         rows.append(
-            f'<tr><th scope="row">{_observations(season)[0]}</th>'
+            f'<tr><th scope="row">{escape(season.get("years") or "—")}</th>'
+            f'<td>{_observations(season)[0]}</td>'
             f'<td>{_time(season.get("start"), "Неизвестно")}</td>'
             f'<td>{_time(season.get("end"), "Неизвестно")}</td>'
             f'<td>{_duration(season)}</td><td class="heating-table-text">{status}</td></tr>'
@@ -277,7 +278,7 @@ def _season_history(previous: list[dict[str, Any]]) -> str:
     return f"""<section class="heating-card"><h2>Предыдущие отопительные сезоны</h2>
 <p class="heating-note">Продолжительность указана для сезонов с установленными началом и окончанием.</p>
 <div class="heating-scroll" role="region" aria-label="Таблица предыдущих отопительных сезонов" tabindex="0">
-<table class="heating-table"><thead><tr><th scope="col">Период наблюдений</th>
+<table class="heating-table"><thead><tr><th scope="col">Сезон</th><th scope="col">Период наблюдений</th>
 <th scope="col">Начало</th><th scope="col">Окончание</th>
 <th scope="col">Длительность</th><th scope="col">Состояние</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div></section>"""
@@ -293,6 +294,9 @@ def render_heating_season(data: dict[str, Any], timezone: str) -> str:
         "../latest.html",
     )
     status = data.get("status", "insufficient")
+    title = "Отопительный сезон"
+    if data.get("years"):
+        title += " " + escape(data["years"])
     confirmed_end = _local_date(data.get("end_confirmed_at"))
     confirmation_start = end or (confirmed_end - timedelta(weeks=3) if confirmed_end else None)
     weeks = data.get("weeks", [])
@@ -320,12 +324,12 @@ def render_heating_season(data: dict[str, Any], timezone: str) -> str:
         )
     return f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Отопительный сезон · ZontAnalyzer</title><style>{STYLE}{_HEATING_STYLE}</style></head>
+<title>{title} · ZontAnalyzer</title><style>{STYLE}{_HEATING_STYLE}</style></head>
 <body><a class="skip-link" href="#report">К отчёту</a>
 <header><div class="brand">ZontAnalyzer</div>{navigation}
 <p class="timezone-note secondary">Местное время · {escape(timezone_label(timezone))}</p></header>
 <main id="report" class="heating-report"><section class="hero">
-<h1>Отопительный сезон</h1>
+<h1>{title}</h1>
 <p class="heating-status">{_STATUS.get(status, _STATUS["insufficient"])}</p>
 <p class="lead">{_season_intro(data, status)}</p>
 <dl class="heating-boundaries">

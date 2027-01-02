@@ -26,6 +26,7 @@ def sample_season() -> dict[str, Any]:
             }
         )
     return {
+        "years": "2026/2027",
         "start": start.isoformat(),
         "end": weeks[30]["start"],
         "start_confirmed_at": (start + timedelta(weeks=3)).isoformat(),
@@ -37,6 +38,7 @@ def sample_season() -> dict[str, Any]:
         "weeks": weeks,
         "previous": [
             {
+                "years": f"{year}/{year + 1}",
                 "start": date(year, 10, 1).isoformat(),
                 "end": date(year + 1, 5, 1).isoformat(),
                 "observed_start": date(year, 10, 1).isoformat(),
@@ -65,6 +67,9 @@ def test_heating_season_displays_measured_duration_and_post_season_confirmation(
     tags = Tags(html).tags
 
     assert html.startswith("<!doctype html>")
+    assert "<title>Отопительный сезон 2026/2027 · ZontAnalyzer</title>" in html
+    assert "<h1>Отопительный сезон 2026/2027</h1>" in html
+    assert '<th scope="row">2025/2026</th>' in html
     assert ('html', {'lang': 'ru'}) in tags
     nav = next(attrs for tag, attrs in tags if tag == "nav")
     assert nav["data-report-kind"] == "heating"
