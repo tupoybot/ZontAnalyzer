@@ -89,7 +89,8 @@ def _facts_digest(report: Report, *, include_ai_provenance: bool) -> str:
             if isinstance(value, dict):
                 value.pop(field, None)
     # Archived charts may be rebuilt without changing the monthly facts supplied to the model.
-    for key in ("seasonal_overview", "input_revision", "calculation_version",
+    for key in ("seasonal_overview", "boiler_heating", "calendar_season_comparisons", "input_revision",
+                "calculation_version",
                 "pilot_ai_reuse", "ai_interpretation_reuse",
                 "ai_facts_fingerprint", "gas_interpretation_stale", "timezone_provenance",
                 "control_settings_interpretation_stale", "regulation_interpretation_stale"):

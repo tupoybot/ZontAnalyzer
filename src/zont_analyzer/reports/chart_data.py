@@ -29,6 +29,8 @@ _DERIVED_CACHE_CONTEXT_KEYS = frozenset({
     "regulation_interpretation_stale",
     "ai_facts_fingerprint",
     "seasonal_overview",
+    "calendar_season_comparisons",
+    "boiler_heating",
 })
 
 _ROLE_LABELS = {

@@ -110,14 +110,20 @@ try:
         "cost": {"status": "available", "amounts": [{"currency": "RUB", "amount": "98.40"}]},
     }
     runtime.db.save_report(daily, render_text(daily))
-    save_with_gas(analysis.analyze_week(2026, 31, use_ai=False), 80)
+    for week, hours in enumerate((0, 25, 30, 60), start=28):
+        weekly = analysis.analyze_week(2026, week, use_ai=False)
+        weekly.context["boiler_heating"] = {
+            "known": 168, "heating": hours, "flame": hours / 2, "dhw": 4,
+            "first": 0, "last": 168 if hours else 0,
+        }
+        save_with_gas(weekly, 80)
     save_with_gas(analysis.analyze_month(2026, 7, use_ai=False), 300)
     save_with_gas(analysis.analyze_season(2026, "spring", use_ai=False), 900)
     for _ in range(3):
         result = publish_reports(runtime)
         if result["pending_reports"] == 0:
             break
-    assert result["reports"] == 4 and result["pending_reports"] == 0, result
+    assert result["reports"] == 8 and result["pending_reports"] == 0, result
 finally:
     runtime.db.close()
 

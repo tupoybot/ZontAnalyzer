@@ -73,6 +73,8 @@ def test_archive_ui_uses_local_report_boundaries_and_standalone_navigation() -> 
     assert 'data-archive-kind="daily">День' in rendered
     assert 'data-archive-kind="weekly">Неделя' in rendered
     assert 'data-archive-kind="monthly">Месяц' in rendered
+    assert 'data-archive-kind="seasonal">Сезон' in rendered
+    assert 'data-archive-kind="heating">Отопительный сезон' in rendered
     assert 'data-archive-action="previous"' in rendered
     assert 'data-archive-action="latest"' in rendered
     assert 'data-archive-action="next"' in rendered
@@ -155,6 +157,8 @@ const monthLabel = element();
 const daily = element({archiveKind: "daily"});
 const weekly = element({archiveKind: "weekly"});
 const monthly = element({archiveKind: "monthly"});
+const seasonal = element({archiveKind: "seasonal"});
+const heating = element({archiveKind: "heating"});
 const navigation = element({reportKind: "daily", reportStart: "2026-09-03", reportEnd: "2026-09-04"});
 const one = {
   ".archive-controls": controls, ".archive-status": status, ".archive-panel": panel,
@@ -164,7 +168,7 @@ const one = {
 };
 navigation.querySelector = (selector) => one[selector] || null;
 navigation.querySelectorAll = (selector) => {
-  if (selector === "[data-archive-kind]") return [daily, weekly, monthly];
+  if (selector === "[data-archive-kind]") return [daily, weekly, monthly, seasonal, heating];
   if (selector === "[data-archive-month]") return [monthPrevious, monthNext];
   return [];
 };
@@ -187,11 +191,18 @@ fetch = async (url) => { fetched = String(url); return {ok: true, json: async ()
   {kind: "daily", start: "2026-09-31", end: "2026-10-01", href: "daily/2026-09-31.html"},
   {kind: "daily", start: "2026-09-04", end: "2026-09-04", href: "daily/2026-09-04.html"},
   {kind: "daily", start: "2026-09-04", end: "2026-09-05", href: "weekly/2026-09-04.html"},
+  {kind: "seasonal", start: "2026-12-01", end: "2027-03-01", href: "seasonal/2026-12-01.html"},
+  {kind: "heating", start: "2026-10-05", end: "2027-05-03", href: "heating/2026-10-05.html"},
 ]})}};
 eval(archiveScript);
 setTimeout(() => {
+  heating.click();
+  const heatingUrl = assigned;
+  seasonal.click();
+  const seasonalUrl = assigned;
   next.click();
   console.log(JSON.stringify({
+    heatingUrl, seasonalUrl,
     controlsVisible: !controls.hidden,
     fetchUrl: fetched,
     calendar: panel.innerHTML,
@@ -214,4 +225,6 @@ setTimeout(() => {
     assert 'href="/za/daily/2026-09-05.html"' in payload["calendar"]
     assert "2026-09-31.html" not in payload["calendar"]
     assert payload["nextUrl"] == "/za/daily/2026-09-05.html"
+    assert payload["heatingUrl"] == "/za/heating/2026-10-05.html"
+    assert payload["seasonalUrl"] == "/za/seasonal/2026-12-01.html"
     assert "Invalid Date" not in payload["month"]

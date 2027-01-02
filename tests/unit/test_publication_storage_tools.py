@@ -158,6 +158,13 @@ def test_rejects_malformed_manifest_paths(setup, entry_patch):
         validate_manifest(encoded(value))
 
 
+def test_heating_is_a_valid_stable_report_path():
+    entry = {"href": "heating/2024-01-01.html", "kind": "heating", "start": "2024-01-01",
+             "html_key": "heating/2024-01-01.html", "json_key": "heating/2024-01-01.json"}
+    value = {"version": 1, "updated_at": "2024-02-01T00:00:00+00:00", "reports": [entry]}
+    assert validate_manifest(encoded(value), stable=True)["reports"] == [entry]
+
+
 def test_duplicate_period_path_rejected(setup):
     repo, _, storage, _ = setup
     value = parse_json(storage.get(repo.meta["manifest_key"]).body)

@@ -12,7 +12,7 @@ from zont_analyzer.cloud.object_storage import ObjectStorage, StorageError, vali
 if TYPE_CHECKING:
     from zont_analyzer.runtime import Runtime
 
-_ARCHIVE_PATH = re.compile(r"(?:daily|weekly|monthly|seasonal)/\d{4}-\d{2}-\d{2}\.(?:html|json)\Z")
+_ARCHIVE_PATH = re.compile(r"(?:daily|weekly|monthly|seasonal|heating)/\d{4}-\d{2}-\d{2}\.(?:html|json)\Z")
 
 
 def serve(runtime: Runtime, path: str) -> tuple[int, bytes, str]:

@@ -47,9 +47,9 @@ try {
   assert.equal(manifestResponse.status(), 200);
   const manifest = await manifestResponse.json();
   assert.deepEqual(new Set(manifest.reports.map(item => item.kind)),
-    new Set(["daily", "weekly", "monthly", "seasonal"]));
+    new Set(["daily", "weekly", "monthly", "seasonal", "heating"]));
   for (const entry of manifest.reports) {
-    assert.match(entry.href, /^(daily|weekly|monthly|seasonal)\/\d{4}-\d{2}-\d{2}\.html$/);
+    assert.match(entry.href, /^(daily|weekly|monthly|seasonal|heating)\/\d{4}-\d{2}-\d{2}\.html$/);
     assert.equal(entry.html_key, entry.href, "HTML uses its stable period key");
     assert.equal(entry.json_key, entry.href.replace(/\.html$/, ".json"), "JSON uses its stable period key");
     for (const path of [entry.href, entry.href.replace(/\.html$/, ".json")]) {
@@ -79,10 +79,15 @@ try {
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(`${base}/${hrefs.daily}`, { waitUntil: "networkidle" });
-    for (const kind of ["weekly", "monthly", "seasonal", "daily"]) {
+    for (const kind of ["weekly", "monthly", "seasonal", "heating", "seasonal", "daily"]) {
       await page.locator(`[data-archive-kind="${kind}"]`).click();
       await page.waitForURL(`${base}/${hrefs[kind]}`, { waitUntil: "networkidle" });
       assert.equal(await page.locator(`[data-archive-kind="${kind}"]`).getAttribute("aria-selected"), "true");
+      if (kind === "heating") {
+        assert.equal(await page.locator("h1").textContent(), "Отопительный сезон 2026/2027");
+        await page.locator(".archive-picker > summary").click();
+        assert.match(await page.locator(".archive-periods a").first().innerText(), /^Отопительный сезон 2026\/2027/);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
         `${kind} must fit ${width}px viewport`);
     }
@@ -166,7 +171,7 @@ try {
   await page.waitForFunction(() => document.querySelector("[data-ai-review-interval]").value === "61");
   assert.equal(await interval.inputValue(), "61");
 
-  console.log("Cloud browser acceptance: auth, four archives, mobile, owner forms, AI settings, and publication passed");
+  console.log("Cloud browser acceptance: auth, five archives, mobile, owner forms, AI settings, and publication passed");
 } finally {
   await browser.close();
 }

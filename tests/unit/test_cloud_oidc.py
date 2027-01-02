@@ -265,7 +265,8 @@ def test_oidc_http_boundary_disables_legacy_auth_and_keeps_basic_operations(
     monkeypatch.setattr("zont_analyzer.cloud.site.serve", lambda *_: (200, b"report", "text/html"))
     legacy_cookie = f"{auth.COOKIE_NAME}={auth.issue_session(server.config.authorization)}"
     basic = {"Authorization": server.config.authorization}
-    for path in ("/", "/latest.html", "/reports.json", "/api/health", "/za/api/health"):
+    for path in ("/", "/latest.html", "/reports.json", "/heating/2026-09-01.html",
+                 "/za/heating/2026-09-01.html", "/api/health", "/za/api/health"):
         for headers in (basic, {"Cookie": legacy_cookie}, {"Cookie": f"__Host-zont_oidc={_token(keys[0])}"}, {}):
             status, response_headers, body = _request(server, "GET", path, headers)
             assert status == 401 and json.loads(body) == {"error": "unauthorized"}
@@ -273,6 +274,8 @@ def test_oidc_http_boundary_disables_legacy_auth_and_keeps_basic_operations(
     assert calls == []
     oidc = {"Authorization": f"Bearer {_token(keys[0])}"}
     assert _request(server, "GET", "/latest.html", oidc)[0] == 200
+    assert _request(server, "GET", "/heating/2026-09-01.html", oidc)[0] == 200
+    assert _request(server, "GET", "/za/heating/2026-09-01.html", oidc)[0] == 200
     for path in ("/ready", "/diagnostics"):
         assert _request(server, "GET", path, oidc)[0] == 401
         assert _request(server, "GET", path, basic)[0] == 200

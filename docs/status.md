@@ -7,11 +7,11 @@
 
 ## Рабочая версия
 
-В облаке проверены активный коммит `c2341b8e5bbb0a511d210b23bd9015a9cb442f62`
-и образ `sha256:842ff0d115d63b56d5a87284e6d7c0ab9d9c884cc9bd140cc7c2087522e9a133`.
-Эта версия уже содержит исправления [PR #121](https://github.com/tupoybot/ZontAnalyzer/pull/121).
-[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53196266041) ·
-[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53197957948).
+В облаке проверены активный коммит `3eeb3c0e76e92b944c25b27e676a6936ba4153e9`
+и образ `sha256:c08421a1a00ea4810ada453a2756bf55d2a511a35027024292c4d8938f68cba0`.
+Выпуск сохраняет обработку неполных ответов ИИ из [PR #140](https://github.com/tupoybot/ZontAnalyzer/pull/140).
+[Проверка образа](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53272269878) ·
+[Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/53273389742).
 
 ## Журналы в Monium
 
@@ -25,6 +25,14 @@
 [Выкладка](https://github.com/tupoybot/ZontAnalyzer/actions/runs/45548421174).
 
 ## Что изменилось в отчётах
+
+В [#50](https://github.com/tupoybot/ZontAnalyzer/issues/50) добавлены отдельная
+вкладка «Отопительный сезон» с названием по двум годам и сравнение времён года
+при близкой погоде. В рабочем архиве сохранены прежние отчёты и их границы.
+Проверены переходы между опубликованными страницами, защита данных и пустая
+очередь после обновления. Остаются сравнение полных суток YDB и приёмка владельца.
+[Правила и результаты](./reports/heating-season.md) ·
+[PR #142](https://github.com/tupoybot/ZontAnalyzer/pull/142).
 
 На графике температуры появилась отметка 0 °C, когда измерения есть по обе
 стороны от нуля. Пунктир показывает среднюю уличную температуру за период.

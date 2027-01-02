@@ -81,7 +81,7 @@ resource "yandex_api_gateway" "probe" {
         }
       },
       {
-        for path in ["/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}"] : path => {
+        for path in ["/daily/{file}", "/weekly/{file}", "/monthly/{file}", "/seasonal/{file}", "/heating/{file}"] : path => {
           parameters = [{
             name     = "file"
             in       = "path"
